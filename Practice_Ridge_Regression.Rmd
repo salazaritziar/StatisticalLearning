@@ -1,0 +1,440 @@
+---
+title: "Ridge Regression Practice"
+author: "Group 4"
+date: "February 2026"
+output:
+  pdf_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+    code_folding: show
+  word_document:
+    toc: true
+---
+\newpage
+
+# Ridge Regression Practice, group 4
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, fig.align = "center", out.width = "90%")
+```
+
+### Exercise 1
+
+Write an R function implementing the ridge regression penalization parameter $\lambda$ choice based on the minimization of the mean squared prediction error in a validation set (MSPEval($\lambda$)).
+
+* Input: Matrix x and vector y corresponding to the training sample;
+matrix xval and vector yval corresponding to the validation set; a vector lambda.v of candidate values for $\lambda$.
+
+* Output: For each element $\lambda$ in lambda.v, the value of MSPEval($\lambda$).
+Additionally you can plot these values against log(1 + $\lambda$) - 1, or against df($\lambda$).
+
+Firstly, we load the data and split it in training and validation sample. We also generate a vector of different $\lambda$ to test. 
+```{r}
+prostate <- read.table("prostate_data.txt", header=TRUE, row.names = 1)
+
+train.sample <- which(prostate$train==TRUE)
+validation.sample <- which(prostate$train==FALSE)
+
+Y.train <- prostate$lpsa[train.sample] 
+X.train <- as.matrix(prostate[train.sample,1:8])
+Y.val <- prostate$lpsa[validation.sample]  
+X.val <- as.matrix(prostate[validation.sample,1:8])
+
+lambda.v <- exp(seq(0, log(1e5+1), length=25)) - 1
+n.lambdas = length(lambda.v)
+
+# Data for LOO-CV and GCV in exercise 3
+Y <- scale(Y.train, center=TRUE, scale=FALSE)
+X <- scale(X.train, center=TRUE, scale=TRUE)
+n <- dim(X)[1]
+p <- dim(X)[2]
+XtX <- t(X) %*% X
+d2 <- eigen(XtX, symmetric=TRUE, only.values=TRUE)$values
+
+beta.path <- matrix(0, nrow=n.lambdas, ncol=p)
+diag.H.lambda <- matrix(0, nrow=n.lambdas, ncol=n)
+for (l in 1:n.lambdas){
+  lambda <- lambda.v[l]
+  H.lambda.aux <- solve(XtX + lambda*diag(1,p)) %*% t(X)
+  beta.path[l,] <- H.lambda.aux %*% Y
+  diag.H.lambda[l,] <- diag(X %*% H.lambda.aux)
+}
+df.v <- numeric(n.lambdas)
+  for (l in 1:n.lambdas){ 
+    lambda <- lambda.v[l]
+    df.v[l] <- sum(d2/(d2+lambda)) 
+}
+```
+
+Our function implementation is as follows:
+```{r}
+best_lambda <- function(x, y, x.val, y.val, lambda.v) {
+  n.lambdas <-  length(lambda.v)    # number of lambda candidates to test
+  n.val <- dim(x.val)[1]            # number of observations of the validation set
+  
+  y.mean <- mean(y)                        # response mean
+  y <- scale(y, center=TRUE, scale=FALSE)  # center response (intercept is 0)
+  x <- scale(x, center=TRUE, scale=TRUE)   # standardize features
+  x.mean <- attr(x, "scaled:center")       # retrieve x mean
+  x.sd   <- attr(x, "scaled:scale")        # retrieve x sd
+  x.val  <- scale(x.val, center=x.mean, scale=x.sd) # scale validation features
+  y.val <- y.val - y.mean  # center validation response
+  XtX <- t(x) %*% x   # compute X transpose X
+  
+  n <- dim(x)[1]                    # number of observations of the training set
+  p <- dim(x)[2]                    # number of variables of the training set
+  PMSE.CV.val <- numeric(n.lambdas) # empty vector of dim(#lambdas) to store the PMSE.CV
+  betas <- matrix(0,nrow=n.lambdas, ncol=p) # empty matrix to store the coefficients for each lambda/var
+  diag.H.lambda <- matrix(0,nrow=n.lambdas, ncol=n) # empty matrix to store diagonal elements of H_lambda
+  
+  for (l in 1:n.lambdas) {          # for cycle on all the lambda candidates
+    lambda <- lambda.v[l]
+    H.lambda.aux <- solve(XtX + lambda*diag(1,p)) %*% t(x) # auxiliary matrix 
+    H.lambda <- x %*% H.lambda.aux # ridge hat matrix H_lambda
+    diag.H.lambda[l,] <- diag(H.lambda) # diag(H_lambda)
+    betas[l,] <- H.lambda.aux %*% y # compute ridge coefficients
+    hat.y <- x.val %*% betas[l,] # compute predicted values
+    PMSE.CV.val[l] <- sum((y.val - hat.y)^2)/n.val # compute PMSE.CV.lambda
+  }
+  
+  trace.H.lambda <- apply(diag.H.lambda,1,sum)  # compute effective degrees of freedom
+  df.v <- trace.H.lambda
+  
+  lambda.CV <- lambda.v[which.min(PMSE.CV.val)] # choosing lambda that minimizes PMSE.CV
+  df.CV <- df.v[which.min(PMSE.CV.val)] # df associated with min PMSE.CV
+  
+  plot(log(1+lambda.v), PMSE.CV.val, main = "Validation set")
+  abline(v=log(1+lambda.CV),col=2,lty=2)
+  
+  plot(df.v, PMSE.CV.val, main = "Validation set")
+  abline(v=df.CV,col=2,lty=2)
+  
+  return(list(PMSE.CV.val=PMSE.CV.val, lambda.CV=lambda.CV, df.CV=df.CV))
+}
+```
+
+Let's test the function on the prostate data.
+
+```{r}
+result <- best_lambda(X.train, Y.train, X.val, Y.val, lambda.v)
+result$PMSE.CV.val 
+result$lambda.CV
+result$df.CV
+```
+
+The validation PMSE achieves its minimum at $df(\lambda) \approx 6.19$ that corresponds to $\lambda \approx 10$. As $\lambda$ increases beyond this value the PMSE grows gradually, suggesting that the model is too much regularized. Moreover, also smaller values of $\lambda$ lead to higher predictive error on the validation set, due to the overfitting on the training data. 
+
+### 1.2
+
+Write an R function implementing the ridge regression penalization parameter $\lambda$ choice based on k-fold cross-validation (MSPEk-CV($\lambda$)). Input, output and graphics as before (except that xval and yval are
+not required now as input).
+
+```{r}
+lambda_kfold <- function(x, y, lambda.v, k=5) {
+  n.lambdas <-  length(lambda.v)    # number of lambda candidates to test
+  n <- dim(x)[1]                    # number of observations in train sample
+  p <- dim(x)[2]                    # number of variables of the training set
+  fold.id <- sample(rep(1:k, length.out=n)) # which fold each observation is assigned
+  PMSE.CV.val <- numeric(n.lambdas) # empty vector of dim(#lambdas) to store the PMSE.CV
+  betas <- matrix(0,nrow=n.lambdas, ncol=p) # empty matrix to store the coefficients for each lambda/var
+  
+  for (l in 1:n.lambdas){ # for cycle on all the lambda candidates
+  lambda <- lambda.v[l]
+  PMSE.CV.val[l] <- 0
+
+  for (i in 1:k) { # for cycle on all the k folds
+    x.train.fold <- x[fold.id != i,] # (k-1) subset of the features to train
+    x.val.fold <- x[fold.id == i,] # k subset of the features to validate
+    y.train.fold <- y[fold.id != i] # (k-1) subset of the response to train
+    y.val.fold <- y[fold.id == i] # k subset of the response to validate
+    ## n.val.fold <- dim(x.val.fold)[1]  # number of observations of the validation fold
+
+    
+    x.train.fold <- scale(x.train.fold, center = TRUE, scale = TRUE) # stdz features of the train fold
+    x.mean <- attr(x.train.fold, "scaled:center") # retrieve the mean of the features of the train fold
+    x.sd <- attr(x.train.fold, "scaled:scale")  # retrieve the sd of the features of the train fold
+    x.val.fold  <- scale(x.val.fold, center=x.mean, scale=x.sd) # scale features of the validation
+    
+    y.mean <- mean(y.train.fold)  # mean of the response of the training fold
+    y.train.fold <- y.train.fold - y.mean # center the response of the training fold 
+    y.val.fold <- y.val.fold - y.mean  # center the response of the validation fold
+    
+    XtX <- t(x.train.fold) %*% x.train.fold   # compute X transpose X
+    H.lambda.aux <- solve(XtX + lambda*diag(1,p)) %*% t(x.train.fold) # auxiliary matrix 
+    betas[l,] <- H.lambda.aux %*% y.train.fold # compute ridge coefficients
+    hat.y <- x.val.fold %*% betas[l,] # compute predicted values
+    
+    PMSE.CV.val[l] <-  PMSE.CV.val[l] + sum((y.val.fold - hat.y)^2)/n # accumulate errors for fold i
+  }
+  }
+  
+  # compute the effective degrees of freedom of the full training set
+  x.full.scaled <- scale(x, center = TRUE, scale = TRUE)
+  XtX.full <- t(x.full.scaled) %*% x.full.scaled
+  d2 <- eigen(XtX.full, symmetric = TRUE, only.values = TRUE)$values # compute the d_j^2 = gamma_j
+  df.v <- numeric(n.lambdas)
+  for (l in 1:n.lambdas){ 
+    lambda <- lambda.v[l]
+    df.v[l] <- sum(d2/(d2+lambda)) 
+}
+  
+  lambda.CV <- lambda.v[which.min(PMSE.CV.val)] # choosing lambda that minimizes PMSE.CV
+  df.CV <- df.v[which.min(PMSE.CV.val)] # df associated with min PMSE.CV
+  
+  plot(log(1+lambda.v), PMSE.CV.val, main = c(k, "fold CV"))
+  abline(v=log(1+lambda.CV),col=2,lty=2)
+  
+  plot(df.v, PMSE.CV.val, main = c(k, "fold CV"))
+  abline(v=df.CV,col=2,lty=2)
+  
+  return(list(PMSE.CV.val=PMSE.CV.val, lambda.CV=lambda.CV, df.CV=df.CV))
+}  
+```
+
+Now we can run our function of the k-fold on the prostate data.
+
+```{r}
+result2 <- lambda_kfold(X.train, Y.train, lambda.v)
+result2$PMSE.CV.val 
+result2$lambda.CV
+result2$df.CV
+```
+We have checked that our implementation works. Now we can move to the next task, in which we will compare the outputs (best lambda and associated effective degrees of freedom) of different approaches to tune $\lambda$.
+
+### 1.3
+
+Considering the prostate we will compare the optimal penalization parameter $\lambda$ obtained with the following approaches: 
+
+* behavior on the validation set (30 observations not being in the training sample) 
+* 5-fold and 10-fold cross-validation. 
+* Leave-one-out and generalized cross-validation
+
+Let's apply the different methods and show the results in a table. 
+```{r}
+par(mfrow = c(3,3))
+# validation set
+result.val <- best_lambda(X.train, Y.train, X.val, Y.val, lambda.v)
+
+# 5-fold
+set.seed(123) # set seed to guarantee to obtain the same splits
+result.5fold <- lambda_kfold(X.train, Y.train, lambda.v, k=5)
+
+# 10-fold
+set.seed(456) # set seed to guarantee to obtain the same splits
+result.10fold <- lambda_kfold(X.train, Y.train, lambda.v, k=10)
+
+# LOO-CV
+PMSE.CV.H.lambda <- numeric(n.lambdas)
+for (l in 1:n.lambdas){
+  lambda <- lambda.v[l]
+  hat.Y <- X %*% beta.path[l,]
+  PMSE.CV.H.lambda[l] <- sum(((Y-hat.Y)/(1-diag.H.lambda[l,]))^2)/n
+}
+lambda.CV.H.lambda <- lambda.v[which.min(PMSE.CV.H.lambda)]
+df.CV.H.lambda <- df.v[which.min(PMSE.CV.H.lambda)]
+
+plot(df.v, PMSE.CV.H.lambda, main = "LOO-CV")
+#points(df.v, PMSE.CV,col=3,pch=19,cex=.5)
+abline(v=df.CV.H.lambda,col=2,lty=2)
+
+# GCV
+PMSE.GCV <- numeric(n.lambdas)
+for (l in 1:n.lambdas){
+  lambda <- lambda.v[l]
+  hat.Y <- X %*% beta.path[l,]
+  nu <- sum(diag.H.lambda[l,])
+  PMSE.GCV[l] <- sum( ((Y-hat.Y)/(1-nu/n))^2 )/n
+}
+lambda.GCV <- lambda.v[which.min(PMSE.GCV)]
+df.GCV <- df.v[which.min(PMSE.GCV)]
+
+plot(df.v, PMSE.GCV, main = "GCV-CV")
+#(df.v, PMSE.CV,col=6,pch=19,cex=.75)
+abline(v=df.GCV,col=2,lty=2,)
+#abline(v=df.CV.H.lambda,col=6,lty=6)
+#legend("top",c("PMSE.GCV","PMSE.CV","lambda.GCV","lambda.CV"),
+       #pch=c(1,19,NA,NA),lty=c(0,0,2,6),lwd=c(0,0,3,1),col=c(1,6,1,6))
+
+# Results table
+results <- data.frame(
+  Method = c("Validation set", "5-fold CV", "10-fold CV", "LOO-CV", "GCV"),
+  lambda.opt = c(result.val$lambda.CV, 
+                 result.5fold$lambda.CV, 
+                 result.10fold$lambda.CV, 
+                 lambda.CV.H.lambda, lambda.GCV),
+  df.opt = c(result.val$df.CV, 
+             result.5fold$df.CV, 
+             result.10fold$df.CV, 
+             df.CV.H.lambda, df.GCV),
+  PMSE.min = c(min(result.val$PMSE.CV.val),
+               min(result.5fold$PMSE.CV.val),
+               min(result.10fold$PMSE.CV.val),
+               min(PMSE.CV.H.lambda),
+               min(PMSE.GCV))
+)
+knitr::kable(results, digits=3)
+```
+
+The five methods produce overall consistent outputs with optimal $\lambda$ ranging from 1.6 (10-fold CV) to 10 (apart validation set and 5-fold CV) and the corresponding effective degrees of freedom between 6.2 and 7.6. Interestingly, validation set and 5-fold CV agree perfectly, suggesting a moderately penalized model and  10-fold CV selects the smallest $\lambda$ (1.610) with $df = 7.603$, that is very close to the number of predictors $p=8$, resulting in a solution similar to OLS. Regarding the PMSE, they are not directly comparable because are computed on different data batches depending on the approach. 
+
+### Exercise 2
+
+In this exercise we will analye the Boston House-price dataset, that contains housing values in 506 suburbs of Boston from the 1970 census. This is the list of the variables:
+
+* CRIM: per capita crime rate by town
+* ZN: proportion of residential land zoned for lots over 25,000 sq.ft.
+* INDUS: proportion of non-retail business acres per town
+* CHAS: Charles River dummy variable (= 1 if tract bounds river; 0 otherwise)
+* NOX: nitric oxides concentration (parts per 10 million)
+* RM: average number of rooms per dwelling
+* AGE: proportion of owner-occupied units built prior to 1940
+* DIS: weighted distances to five Boston employment centers
+* RAD: index of accessibility to radial highways
+* TAX: full-value property-tax rate per $10,000
+* PTRATIO: pupil-teacher ratio by town
+* B: 1000(Bk - 0.63)^2 where Bk is the proportion of blacks by town
+* LSTAT: % lower status of the population
+* MEDV: Median value of owner-occupied homes in $1000’s
+
+We will use ridge regression to fit the regression model where the response is cmedv (the corrected version of MEDV), that is the median value of owner-occupied homes in $1000’s, and the remaining 13 variables as explanatory. 
+
+```{r, warning=FALSE}
+library(mlbench)
+data(BostonHousing2)
+#help(BostonHousing2)
+head(BostonHousing2)
+str(BostonHousing2)
+```
+Let's first perform some pre-processing. We do a selection of the variables and split data into training and validation sets in order to tune the regularization hyperparameter $\lambda$ and then initialize a vector of the possible candidates. Moreover, the functions we implemented internally perform the necessary centering of the response and standardization of the features. However, these computations must be done previously for LOO-CV and GCV. 
+
+```{r}
+X.full <- BostonHousing2[, 7:19]
+X.full$chas <- as.numeric(X.full$chas)
+Y.full <- BostonHousing2$cmedv
+
+# Split data in validation and training sample
+set.seed(123)
+n <- nrow(X.full) # number of observations
+train.id <- sample(1:n, size = round(0.7*n)) # ids of the training observations, representing the 70%
+val.id <- setdiff(1:n, train.id) # ids of the sample observations, the remaining 30%
+
+X.train <- X.full[train.id,]
+Y.train <- Y.full[train.id]
+X.val <- X.full[val.id,]
+Y.val <- Y.full[val.id]
+
+lambda.v <- exp(seq(0, log(1e5+1), length=25)) - 1
+n.lambdas = length(lambda.v)
+
+# Pre-computing for LOO-CV and GCV
+Y.scaled <- scale(Y.train, center=TRUE, scale=FALSE)
+X.scaled <- scale(X.train, center=TRUE, scale=TRUE)
+n.train  <- dim(X.scaled)[1]
+p        <- dim(X.scaled)[2]
+XtX      <- t(X.scaled) %*% X.scaled
+d2       <- eigen(XtX, symmetric=TRUE, only.values=TRUE)$values
+
+beta.path      <- matrix(0, nrow=n.lambdas, ncol=p)
+diag.H.lambda  <- matrix(0, nrow=n.lambdas, ncol=n.train)
+for (l in 1:n.lambdas){
+  lambda <- lambda.v[l]
+  H.lambda.aux       <- solve(XtX + lambda*diag(1,p)) %*% t(X.scaled)
+  beta.path[l,]      <- H.lambda.aux %*% Y.scaled
+  diag.H.lambda[l,]  <- diag(X.scaled %*% H.lambda.aux)
+}
+df.v <- numeric(n.lambdas)
+for (l in 1:n.lambdas){
+  df.v[l] <- sum(d2/(d2+lambda.v[l]))
+}
+```
+
+Now we are ready to fit the ridge regression and select the optimal $\lambda$ through these different approaches: 
+
+* behavior on the validation set (30 observations not being in the training sample) 
+* 5-fold and 10-fold cross-validation. 
+* Leave-one-out and generalized cross-validation
+
+```{r}
+par(mfrow = c(3,3))
+# validation set
+result.val <- best_lambda(X.train, Y.train, X.val, Y.val, lambda.v)
+
+# 5-fold
+set.seed(123) # set seed to guarantee to obtain the same splits
+result.5fold <- lambda_kfold(X.train, Y.train, lambda.v, k=5)
+
+# 10-fold
+set.seed(456) # set seed to guarantee to obtain the same splits
+result.10fold <- lambda_kfold(X.train, Y.train, lambda.v, k=10)
+
+# LOO-CV
+PMSE.CV.H.lambda <- numeric(n.lambdas)
+for (l in 1:n.lambdas){
+  lambda <- lambda.v[l]
+  hat.Y <- X.scaled %*% beta.path[l,]
+  PMSE.CV.H.lambda[l] <- sum(((Y.scaled-hat.Y)/(1-diag.H.lambda[l,]))^2)/n.train
+}
+lambda.CV.H.lambda <- lambda.v[which.min(PMSE.CV.H.lambda)]
+df.CV.H.lambda <- df.v[which.min(PMSE.CV.H.lambda)]
+
+plot(df.v, PMSE.CV.H.lambda, main = "LOO-CV")
+abline(v=df.CV.H.lambda,col=2,lty=2)
+
+# GCV
+PMSE.GCV <- numeric(n.lambdas)
+for (l in 1:n.lambdas){
+  lambda <- lambda.v[l]
+  hat.Y <- X.scaled %*% beta.path[l,]
+  nu <- sum(diag.H.lambda[l,])
+  PMSE.GCV[l] <- sum(((Y.scaled-hat.Y)/(1-nu/n.train))^2)/n.train
+}
+lambda.GCV <- lambda.v[which.min(PMSE.GCV)]
+df.GCV <- df.v[which.min(PMSE.GCV)]
+
+plot(df.v, PMSE.GCV, main = "GCV-CV")
+abline(v=df.GCV,col=2,lty=2,)
+
+# Results table
+results <- data.frame(
+  Method = c("Validation set", "5-fold CV", "10-fold CV", "LOO-CV", "GCV"),
+  lambda.opt = c(result.val$lambda.CV, 
+                 result.5fold$lambda.CV, 
+                 result.10fold$lambda.CV, 
+                 lambda.CV.H.lambda, lambda.GCV),
+  df.opt = c(result.val$df.CV, 
+             result.5fold$df.CV, 
+             result.10fold$df.CV, 
+             df.CV.H.lambda, df.GCV),
+  PMSE.min = c(min(result.val$PMSE.CV.val),
+               min(result.5fold$PMSE.CV.val),
+               min(result.10fold$PMSE.CV.val),
+               min(PMSE.CV.H.lambda),
+               min(PMSE.GCV))
+)
+knitr::kable(results, digits=3)
+```
+
+Since three methods over five agree on it, we choose to use $\lambda = 5.813$ to fit the definitive ridge regression and obtain the corresponding coefficients. 
+
+```{r}
+lambda.star <- lambda.GCV
+l.id <- which(lambda.v == lambda.star)
+beta.star <- beta.path[l.id,]
+
+names(beta.star) <- colnames(X.scaled)
+sort(beta.star)
+
+
+```
+We observe that the % lower status of the population has the most negative association with the median value of owner-occupied homes, while the average number of rooms has the most positive, that seems very logical. Also the distances to the employment centers is strongly inversely associated with the response, followed by the pupil-teacher ratio by town, the nitric oxides concentration and full-value property-tax rate. On the other hand, besides the number of rooms, also the index of accessibility to radial highways and proportion of residential land zoned have a positive effect on the median value of the houses.
+
+Concluding, through comparing different tuning approaches, we selected $\lambda^* = 5.813$ with $df \approx 12.3$
+effective degrees of freedom, very close to the total number of predictors $p=13$. This suggests that the optimal regularization is very slight and the resulting coefficient estimates are close to OLS.  
+
+
+
