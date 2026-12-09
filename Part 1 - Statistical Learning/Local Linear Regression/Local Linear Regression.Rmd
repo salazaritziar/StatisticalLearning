@@ -1,0 +1,450 @@
+---
+title: "Estimating the conditional variance by local linear regression"
+author: "Group 4: Gonzalo Jaén, Itziar Salazar and Vittorio Zanini"
+date: "March 2026"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+    code_folding: show
+  pdf_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+  word_document:
+    toc: true
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+knitr::opts_chunk$set(echo = TRUE, results = "hold")
+```
+
+```{r, include=FALSE}
+library(ggplot2)
+library(tidyr)
+library(tidyverse)
+library(dplyr)
+library(purrr)
+```
+
+\newpage
+
+# Introduction
+
+We consider the following heteroscedastic regression model:
+$$
+Y = m(x) + \sigma(x)\varepsilon,
+\qquad E(\varepsilon)=0,\quad Var(\varepsilon)=1.
+$$
+
+The goal is to estimate the conditional variance of `lgWeight` given `Yr`. Following the procedure proposed in the exercise, we proceed in two steps:
+
+1.  First, we estimate the regression function $m(x)$.
+2.  Then, using the residuals, we define $z_i = \log\left((y_i-\hat m(x_i))^2\right)$ and fit a second nonparametric regression of $z_i$ on $x_i$.
+
+Since $z_i \approx \log\sigma^2(x_i) + \delta_i$ where $\delta_i = \log\varepsilon_i^2$ has mean approximately zero, the second nonparametric regression estimates $q(x) = \log\sigma^2(x)$, and the conditional variance is obtained by exponentiating: $$\hat\sigma^2(x)=\exp(\hat q(x))$$.
+
+We apply this procedure in two different ways:
+
+* using `locpolreg` with bandwidth selected by leave-one-out cross-validation
+* using `sm.regression` with bandwidth selected by direct plug-in with `dpill`.
+
+# Initialization
+
+## Data loading and previous steps
+
+In this analysis we are using Aircraft data, from the R library `sm`. These data record six characteristics of aircraft designs which appeared during the twentieth century. These are the variables:
+
+* Yr: year of first manufacture
+* Period: a code to indicate one of three broad time periods
+* Power: total engine power (kW)
+* Span: wing span (m)
+* Length: length (m)
+* Weight: maximum take-off weight (kg)
+* Speed: maximum speed (km/h)
+* Range: range (km)
+
+```{r}
+library(sm)
+library(KernSmooth)
+
+data(aircraft)
+attach(aircraft)
+
+#Data transformation
+lgPower  <- log(Power)
+lgSpan   <- log(Span)
+lgLength <- log(Length)
+lgWeight <- log(Weight)
+lgSpeed  <- log(Speed)
+lgRange  <- log(Range)
+
+x <- Yr #predictor
+y <- lgWeight #response
+
+n <- length(y) #number of observations
+summary(data.frame(Yr = x, lgWeight = y, Weight = Weight))
+```
+
+The summary above shows both the original weight and its logarithm. The original variable has heavily right-skewed distribution, which justifies working on the log scale as suggested. Therefore, the response variable is `lgWeight` (log of maximum 
+take-off weight), while the predictor is `Yr` (year of first manufacture).
+
+We complement the previous steps by importing the function `locpolosreg` that we can find in ATENEA and we recover the function `h.cv.gcv` for Leave One Out Cross-Validation (LOO-CV). The code of these function was hidden from the report output for readability.
+
+```{r, echo=FALSE}
+locpolreg <- function(x,y,h=quantile(dist(x),.25),q=1,r=0,tg=NULL,type.kernel="normal",
+                      nosubplot=FALSE,doing.plot=TRUE, ...){
+   if (is.null(tg)){tg<-x}                  
+   aux <- sort(tg,index.return=T)
+   sorted.tg <- tg[aux$ix]
+   sorted.tg.ix <- aux$ix
+
+   n <- length(x);
+   m <- length(tg);
+   mtgr <- numeric(m);
+   S <- matrix(0,nrow=m,ncol=n)
+
+   for (i in seq(1,m)){
+      aux <- kernel((x-tg[i])/h,type=type.kernel);
+      Ih <- (aux>0);
+      ni <- sum(Ih);     
+      xh <- x[Ih]-tg[i];
+      Dq <- matrix(1,nrow=ni,ncol=q+1);
+      if (q>0){for (j in 1:q) Dq[,j+1] <- xh^j}
+      Wx <- kernel(xh/h,type=type.kernel)/h;
+      Wm <- Wx%*%ones(1,q+1);
+      Dqq <- Wm*Dq;
+      Si <- solve(t(Dq)%*%Dqq)%*%t(Dqq);
+      beta <- Si%*%y[Ih];
+      mtgr[i] <- factorial(r)*beta[r+1];
+      S[i,Ih] <- Si[r+1,]
+   }
+  
+   if (doing.plot){
+      if (r==0){
+        if (nosubplot) par(mfrow=c(1,1))
+        plot(x,y,col="grey",...)
+        lines(sorted.tg,mtgr[sorted.tg.ix],col=1,lwd=2)
+      } 
+      else{
+         par(mfrow=c(2,1))
+         aux <- locpolreg(x,y,h,q,0,tg,nosubplot=F,type.kernel,...)
+         plot(sorted.tg,mtgr[sorted.tg.ix],type="n", 
+              xlab="x",ylab="Estimated derivative")
+         abline(h=0,col=4)
+         lines(sorted.tg,mtgr[sorted.tg.ix],col=1,lwd=2)
+      }
+   }
+return(list(mtgr=mtgr,S=S))
+}
+
+epan <- function(x){pmax(.75*(x+1)*(1-x))}
+kernel <- function(x,type=c("normal","epan","rs.epan","unif")){
+   switch(type[1],
+          epan = pmax(.75*(x+1)*(1-x),0),
+          rs.epan = pmax(.75*(x/sqrt(5)+1)*(1-x/sqrt(5))/sqrt(5),0),
+          unif = as.numeric( (abs(x)<=1) )/2,
+          dnorm(x))
+}
+ones <- function(n,m){matrix(1,nrow=n,ncol=m)}
+```
+
+```{r, echo=FALSE}
+h.cv.gcv <- function(x,y,h.v = exp(seq(log(diff(range(x))/20),
+                                       log(diff(range(x))/4),l=10)), 
+                     p=1,type.kernel="normal"){
+  n <- length(x)
+  cv <- h.v*0
+  gcv <- h.v*0
+  for (i in 1:length(h.v)){
+    h <- h.v[i]
+    aux <- locpolreg(x=x,y=y,h=h,q=p,tg=x,
+                     type.kernel=type.kernel, doing.plot=FALSE)
+    S <- aux$S
+    h.y <- aux$mtgr
+    hii <- diag(S)
+    av.hii <- mean(hii)
+    cv[i] <- sum(((y-h.y)/(1-hii))^2)/n
+    gcv[i] <- sum(((y-h.y)/(1-av.hii))^2)/n
+  }
+  return(list(h.v=h.v,cv=cv,gcv=gcv))
+}
+```
+
+# Method 1
+
+By using the function `locpolreg` and choosing the bandwidth values needed by LOO-CV.
+
+## Bandwidth selection for the regression function $m(x)$
+
+To select the optimal bandwidth $h^*$, we evaluate 25 candidate values on a logarithmically spaced grid, ranging from a small value (roughly $1/20$ of the data range) to a larger one (roughly $1/4$ of the data range).
+
+Indeed, the bandwidth $h$ controls how much weight is assigned to observations around the point $t$ where we estimate $m(t)$. A small $h$ concentrates 
+the weights on nearby observations (low bias, high variance), while a large $h$ spreads them over a wider neighborhood (high bias, low variance). We opted for the Gaussian kernel. 
+
+For each of the 25 candidates, we compute the LOO-CV score, that estimates the prediction error on unseen data and then select $h^*$ that minimises it.
+
+```{r}
+#We define where to find the optimum h according to the nature of our data
+h.v <- exp(seq(from = log(diff(range(x))/20), #lower bound
+               to   = log(diff(range(x))/4), #upper bound
+               length = 25))
+#Compute LOOCV for each h in the grid
+out.mean.cv <- h.cv.gcv(x = x, y = y, h.v = h.v, p = 1, type.kernel = "normal")
+
+#Select the bandwith h that minimises LOOCV score
+h.mean.cv <- out.mean.cv$h.v[which.min(out.mean.cv$cv)]
+```
+```{r, echo=FALSE}
+cat("LOO-CV h* for m(x) =", round(h.mean.cv, 4))
+```
+
+The optimal bandwidth is $h^*\approx 4.577$.
+
+```{r}
+#Plot to verify that we reach the minimum 
+plot(log(out.mean.cv$h.v), out.mean.cv$cv, type="b", pch=19,
+     xlab="log(h)", ylab="Estimated MSPE",
+     main="LOO-CV for m(x)")
+abline(v = log(h.mean.cv), col = 2, lty = 2, lwd = 2)
+```
+
+The plot shows the estimated mean squared prediction error (MSPE) obtained by leave-one-out cross-validation (LOOCV) for each candidate
+bandwidth ${h}$. The red dashed vertical line marks the optimal bandwidth, `h.mean.cv`. Thus, we obtained the value of ${h^*}$ that
+best balances bias and variance.
+
+## Estimate $m(x_i)$, residuals, and $z_i$
+
+Using $h^*$, we fit the local linear regression on the observed data and extract the fitted values $\hat{m}(x_i)$. The residuals are then 
+computed as $\hat{\epsilon}_i = y_i - \hat{m}(x_i)$, and transformed into $z_i = \log(\hat{\epsilon}_i^2)$.
+
+
+```{r}
+##Local linear regression on observed points 
+fit.mean.1 <- locpolreg(x = x, y = y, h = h.mean.cv, q = 1,
+                        tg = x, type.kernel = "normal", doing.plot = FALSE)
+
+m_hat.1.x <- fit.mean.1$mtgr #extract fitted values
+e_hat.1 <- y - m_hat.1.x #compute residuals
+z.1 <- log(e_hat.1^2) #log residuals
+```
+
+## Bandwidth selection for the regression of $z$ on $x$
+
+We repeat the same LOO-CV procedure but now the response variable is $z$
+(log squared residuals) and the goal is to estimate $log(\sigma^2 (x))$
+instead of $m(x)$.
+
+```{r}
+out.var.cv <- h.cv.gcv(x = x, y = z.1, h.v = h.v, p = 1, type.kernel = "normal")
+#Bandwidth selection that minimises LOOCV score for q(x)
+h.var.cv <- out.var.cv$h.v[which.min(out.var.cv$cv)]
+```
+```{r, echo=FALSE}
+cat("LOO-CV h* for q(x) =", round(h.var.cv, 4))
+
+```
+Thus, the optimal bandwidth is ${h^*} \approx 6.844$.
+
+```{r}
+plot(log(out.var.cv$h.v), out.var.cv$cv, type="b", pch=19,
+     xlab="log(h)", ylab="Estimated MSPE",
+     main="LOO-CV for q(x) = log(sigma^2(x))")
+abline(v = log(h.var.cv), col = 2, lty = 2, lwd = 2)
+```
+
+## Final estimation of $\sigma^2 (x)$
+
+Once we selected $h^*$ for both regressions, we fit `locpolreg` on a grid of 200 points covering the range of `Yr`. Thus, an estimator of $\sigma^2$ can be obtained by removing the log scale from the values provided by $\hat{q}$ . Therefore, it is sufficient to apply the exponential function to these data to obtain $\hat{\sigma}^2$. The squared residuals, $\epsilon^2$, constitute an estimate of the conditional variance of $Y$, $\sigma^{2}$ , which can be compared with the fitted function $\hat\sigma^2$.
+
+```{r}
+tg.grid <- seq(min(x), max(x), length = 200)
+
+fit.mean.1.grid <- locpolreg(x = x, y = y, h = h.mean.cv, q = 1,
+                             tg = tg.grid, type.kernel = "normal",
+                             doing.plot = FALSE)
+
+fit.var.1.grid <- locpolreg(x = x, y = z.1, h = h.var.cv, q = 1,
+                            tg = tg.grid, type.kernel = "normal",
+                            doing.plot = FALSE)
+
+mhat.1.grid <- fit.mean.1.grid$mtgr #estimated m(x) on grid
+qhat.1.grid <- fit.var.1.grid$mtgr  #estimated log(sigma^2(x)) on grid
+sigma2hat.1.grid <- exp(qhat.1.grid) #estimated conditional variance
+sigmahat.1.grid <- sqrt(sigma2hat.1.grid) #estimated conditional std deviation
+```
+
+## Visualization
+
+```{r}
+plot(x, e_hat.1^2, pch=19, col="grey",
+     xlab="Yr", ylab=expression(hat(epsilon)^2),
+     main=expression("Method 1: " * hat(epsilon)^2 * " and " * hat(sigma)^2 * "(x)"))
+lines(tg.grid, sigma2hat.1.grid, col=2, lwd=2)
+```
+
+The plot shows the squared residuals $\hat{\epsilon}_i^2$ against `Yr`. We notice that the scatter is highly variable. 
+
+```{r}
+plot(x, y, pch=19, col="grey",
+     xlab="Yr", ylab="lgWeight",
+     main="Method 1: Estimated mean and bands")
+lines(tg.grid, mhat.1.grid, col=1, lwd=2)
+lines(tg.grid, mhat.1.grid + 1.96*sigmahat.1.grid, col=2, lwd=2, lty=2)
+lines(tg.grid, mhat.1.grid - 1.96*sigmahat.1.grid, col=2, lwd=2, lty=2)
+legend("topleft",
+       legend=c(expression(hat(m)(x)),
+                expression(hat(m)(x) %+-% 1.96*hat(sigma)(x))),
+       col=c(1,2), lty=c(1,2), lwd=2, bty="n")
+```
+
+# Method 2
+
+We use the function `sm.regression` from library `sm` and choose the bandwidth values you need by *direct plug-in* using the function `dpill`
+from the library `KernSmooth`.
+
+## Bandwidth for the regression function $m(x)$
+
+Instead of selecting the bandwidth through cross-validation, we let the
+direct plug-in method (`dpill`) choose it automatically. This method estimates the optimal bandwidth by approximating the unknown curvature
+of the regression function analytically, avoiding the computational cost of LOO-CV. The resulting bandwidth `h.mean.dpill` is then used to
+estimate $m(x_i)$ at each observed data point.
+
+```{r}
+h.mean.dpill <- dpill(x = x, y = y, gridsize = 101, range.x = range(x))
+```
+```{r, echo=FALSE}
+cat("Direct plug-in h* for m(x) =", round(h.mean.dpill, 4))
+```
+The optimal bandwidth is $h^*\approx 5.4334$.
+
+## Estimate $m(x_i)$, residuals, and $z_i$
+
+Once the bandwidth has been selected, we use `sm.regression` to estimate
+the regression function $m(x_i)$ at each observed point $x_i$. The residuals are then computed as the difference between the observed
+values and the fitted ones. Finally, we define $z_i = log\ e_i^2$, the log of the squared residuals, which will be used in the next step to
+model the variance function.
+
+```{r}
+sm.mean.x <- sm.regression(x = x, y = y, h = h.mean.dpill,
+                           eval.points = x, display = "none")
+mhat.2.x <- sm.mean.x$estimate
+e_hat.2 <- y - mhat.2.x
+z.2 <- log(e_hat.2^2)
+```
+
+## Bandwidth for the regression of $z$ on $x$
+
+We now apply the direct plug-in method a second time, but this time to
+select the bandwidth for the regression of $z_i$ on $x$. Since $z_i= \log(\hat{\epsilon}_i^2)$ captures the variability of the residuals, this
+second regression aims to estimate the variance function $\sigma^{2}(x)$. The resulting bandwidth `h.var.dpill` will be used in the next step to
+smooth $z_i$ against $x$.
+
+```{r}
+h.var.dpill <- dpill(x = x, y = z.2, gridsize = 101, range.x = range(x))
+```
+```{r, echo=FALSE}
+cat("Direct plug-in h* for q(x) =", round(h.var.dpill, 4))
+```
+The optimal bandwidth is $h^*\approx 3.855$.
+
+## Final estimation of $\sigma^2(x)$
+
+With both bandwidths selected, we now obtain the final estimates. We
+apply `sm.regression` twice:
+
+* To estimate the regression function $\hat{m}(x_i)$.
+* To smooth $z_i$ against $x$, yielding $\hat{q}(x)$.
+
+The estimated function is then recovered by exponentiating, which reverses the log transformation applied earlier. Finally, taking the
+square root gives the estimated standard deviation $\hat{\sigma}(x)$.
+
+```{r}
+sm.mean.grid <- sm.regression(x = x, y = y, h = h.mean.dpill,
+                              eval.points = tg.grid, display = "none")
+
+sm.var.grid <- sm.regression(x = x, y = z.2, h = h.var.dpill,
+                             eval.points = tg.grid, display = "none")
+
+mhat.2.grid <- sm.mean.grid$estimate #estimated m(x) on grid
+qhat.2.grid <- sm.var.grid$estimate #estimated log(sigma^2(x)) on grid
+sigma2hat.2.grid <- exp(qhat.2.grid) #estimated conditional variance
+sigmahat.2.grid <- sqrt(sigma2hat.2.grid) #estimated conditional std deviation
+```
+
+## Visualization
+
+```{r}
+plot(x, e_hat.2^2, pch=19, col="grey",
+     xlab="Yr", ylab=expression(hat(epsilon)^2),
+     main=expression("Method 2: " * hat(epsilon)^2 * " and " * hat(sigma)^2 * "(x)"))
+lines(tg.grid, sigma2hat.2.grid, col=4, lwd=2)
+```
+
+```{r}
+plot(x, y, pch=19, col="grey",
+     xlab="Yr", ylab="lgWeight",
+     main="Method 2: Estimated mean and bands")
+lines(tg.grid, mhat.2.grid, col=1, lwd=2)
+lines(tg.grid, mhat.2.grid + 1.96*sigmahat.2.grid, col=4, lwd=2, lty=2)
+lines(tg.grid, mhat.2.grid - 1.96*sigmahat.2.grid, col=4, lwd=2, lty=2)
+legend("topleft",
+       legend=c(expression(hat(m)(x)),
+                expression(hat(m)(x) %+-% 1.96*hat(sigma)(x))),
+       col=c(1,4), lty=c(1,2), lwd=2, bty="n")
+```
+
+# Numerical Summary
+
+We display a table that summarises the optimal bandwidths selected by each method for both regression steps.
+
+```{r, echo=FALSE}
+cat("Method 1: locpolreg + leave-one-out CV\n")
+cat("Bandwidth for m(x): ", h.mean.cv, "\n")
+cat("Bandwidth for q(x): ", h.var.cv, "\n\n")
+
+cat("Method 2: sm.regression + dpill\n")
+cat("Bandwidth for m(x): ", h.mean.dpill, "\n")
+cat("Bandwidth for q(x): ", h.var.dpill, "\n")
+```
+
+Both methods select similar bandwidths for $m(x)$ ($4.58$ vs $5.43$), indicating similar smoothing for the mean function.The bandwidths for $q(x)$ instead differ more ($6.84$ 
+vs $3.85$). LOO-CV selects a larger bandwidth, producing a smoother estimate of $\sigma^2(x)$, while the direct plug-in method selects a smaller one, that adapts more locally to the variance structure. 
+
+# Graphical comparison
+
+The following plot overlays the estimates from both methods, allowing a comparison.
+
+```{r}
+plot(x, y, pch=19, col="grey",
+     xlab="Yr", ylab="lgWeight",
+     main="Method 1 vs Method 2")
+# Method 1 - in red
+lines(tg.grid, mhat.1.grid, col=2, lwd=2)
+lines(tg.grid, mhat.1.grid + 1.96*sigmahat.1.grid, col=2, lwd=2, lty=2)
+lines(tg.grid, mhat.1.grid - 1.96*sigmahat.1.grid, col=2, lwd=2, lty=2)
+# Method 2 - in blue
+lines(tg.grid, mhat.2.grid, col=4, lwd=2)
+lines(tg.grid, mhat.2.grid + 1.96*sigmahat.2.grid, col=4, lwd=2, lty=2)
+lines(tg.grid, mhat.2.grid - 1.96*sigmahat.2.grid, col=4, lwd=2, lty=2)
+legend("topleft",
+       legend=c("Method 1: m(x)", 
+                "Method 1: bands",
+                "Method 2: m(x)", 
+                "Method 2: bands"),
+       col=c(2, 2, 4, 4), 
+       lty=c(1, 2, 1, 2), 
+       lwd=2, 
+       bty="o",        
+       cex=0.8)        
+```
+
+Observing the plot we can state that both methods capture the same general trend: `lgWeight` increases from around 1915 to  1955-60 and then stabilizes.
+
+Both methods produce very similar estimates of $m(x)$ and of the 
+confidence bands with the variability of the response clearly heteroscedastic. The mean curves are practically indistinguishable across the whole range of `Yr`. A slight difference is visible in the bands around 1955-1970, where *Method 2* produces wider and smoother bands, that is consistent with its larger h.

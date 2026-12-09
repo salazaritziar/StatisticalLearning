@@ -1,0 +1,763 @@
+---
+title: "Statistical Learning Part 2 Task 1: Prediction with Neural Networks"
+author: "Group 4: Gonzalo Jaén, Itziar Salazar and Vittorio Zanini"
+date: "May 2026"
+output:
+  pdf_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+    code_folding: show
+  word_document:
+    toc: true
+---
+
+\newpage
+
+```{r setup, include=FALSE, warning=FALSE, message=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(knitr)
+```
+
+# Prediction with Neural Networks
+
+## Introduction 
+
+The aim of this exercise is to understand how a neural network learns through the training loop. To achieve this, we will perform and compare computations done by hand with an implementation in R. We consider a feed-forward network with this architecture: 
+
+* 2 input variables x1 and x2
+* 1 hidden layer with two neurons
+* 1 output layer with a single neuron
+
+The activation functions are sigmoids, that is: $\sigma(z) = \frac{1}{1+e^{-z}} \in [0,1]$. The fact that outputs real values in the $[0,1]$ interval leads us to interpret it as a probability. 
+
+In the hidden layer we use the sigmoid to capture non-linear relationships within the data. If the activation were linear we would simply be performing a logistic regression, that is a linear model. The aim of the neural network is to go beyond linear relationship and model complex, non-linear decision boundaries. 
+
+In the output layer, the activation is the sigmoid because our task is a binary classification (the response variable is `admit`) and therefore we are modeling the conditional probability of an observation of belonging to class 1 given the input features. That is: $$\sigma(z^{(2)}) = \hat{y} = P(y=1|x)$$
+This formulation returns a probability. A decision threshold (typically $0.5$) is then applied to map these probabilities into the class labels (1 or 0).
+
+As loss function we use the binary cross-entropy, that is defined: $$\mathcal{L}(y,\hat{y}) = -\left[y \log(\hat{y}) + (1-y)\log(1-\hat{y})\right]$$
+
+This is exactly the negative log-likelihood of a Bernoulli distribution with parameter $\hat{y}$. Therefore, minimizing it, we are maximizing the likelihood of the data under our model. Remember that we are modeling $y \sim Bernoulli(\hat{y})$.
+
+Another important feature of this function can be deduced by looking at its graphical representation (in the plot $h(x)$ is equivalent to $\hat{y}$, that is our prediction):
+
+```{r}
+include_graphics("binary_cross_entropy.png")
+```
+
+We observe that when the true $y=1$, the loss is very high for $\hat{y}\approx0$ and gradually decreases until reaching the minimum in $\hat{y}\approx1$. Vice versa, when the true $y=0$, the loss is low for for $\hat{y}\approx0$ and gradually increases until reaching the maximum in $\hat{y}\approx1$. 
+
+To fully understand the architecture of the network we believe that is useful to visualize its graph.
+
+```{r, fig.width=4, fig.height=2}
+include_graphics("architecture.png")
+```
+
+Thus, our network has a total of 9 parameters:
+
+* 4 weights in $W^{(1)}$ 
+* 2 biases in $b^{(1)}$
+* 2 weights in $W^{(2)}$
+* 1 bias in $b^{(2)}$
+
+In our dataset we have $n=400$ observations, the ratio of parameters to observations does not theoretically expose us to the risk of overfitting.
+
+## Backpropagation
+
+Backpropagation is the algorithm used to compute the gradients of each element in the neural network through reverse-mode automatic differentiation. We need these gradients to apply the gradient descent optimization algorithm that aims to minimize the loss function (actually, in deep learning stochastic gradient descent is used since the number of parameters and training observations is too large too apply the classical method). The procedure consists in updating the parameters of the network in the opposite direction of the gradient of the loss function, multiplied by the constant $\eta$, the learning rate (that is an hyper-parameter to optimize): 
+
+$$\theta_{t+1} = \theta_{t} - \eta \nabla J(\theta)$$
+Where $J(\theta) = \frac{1}{n} \sum_{i=1}^{n} \ell(y_i, \hat{y_i})$
+
+To compute the gradients of the loss function with respect to the parameters, we systematically apply the chain rule of calculus. This rule allows us to compute the derivative of composite functions by multiplying the local derivatives of each operation. In this setting, it means that the prediction error is propagated backwards (from this comes "backpropagation"), calculating how each weight and bias contributed to the loss. 
+
+Thus, starting from the end of the network, therefore from the output layer error, we have: 
+
+$$\delta^{(2)} = \frac{\partial L}{\partial z^{(2)}} = \frac{\partial L}{\partial \hat{y}} \cdot \frac{\partial \hat{y}}{\partial z^{(2)}} = \frac{\hat{y}-y}{\hat{y}(1-\hat{y})} \cdot \hat{y}(1-\hat{y}) = \hat{y} -y $$
+
+This is a very important result because it means that we don't need to compute explicitly the sigmoid of the linear combination.
+
+Then, the hidden layer error is as follows: 
+
+$$\delta^{(1)} = \frac{\partial L}{\partial z^{(1)}} = \frac{\partial L}{\partial a^{(1)}} \cdot \frac{\partial a^{(1)}}{\partial z^{(1)}} = \left(W^{(2)}\right)^T \delta^{(2)} \odot \sigma'\left(z^{(1)}\right)$$
+
+Where $\sigma'(z) = \sigma(z)\left(1 - \sigma(z)\right)$.
+Once the layer errors $\delta^{(1)}$ and $\delta^{(2)}$ are computed, we use them to calculate the gradients of the loss function with respect to the parameters (the weights and the biases). For a single observation, the gradients are defined as:
+
+* Output Layer Gradients:
+
+$$\frac{\partial L}{\partial W^{(2)}} = \delta^{(2)} \left(\mathbf{a}^{(1)}\right)^T$$
+
+$$\frac{\partial L}{\partial b^{(2)}} = \delta^{(2)}$$
+
+* Hidden Layer Gradients:
+
+$$\frac{\partial L}{\partial W^{(1)}} = \boldsymbol{\delta}^{(1)} \mathbf{x}^T$$
+
+$$\frac{\partial L}{\partial \mathbf{b}^{(1)}} = \boldsymbol{\delta}^{(1)}$$
+
+These are the gradients of the loss function that are plugged into the gradient descent update formula during the training. 
+
+## Data loading and initial setup
+
+Let's load the data and have a look at it. 
+
+```{r}
+df <- read.csv("Admissions.csv", stringsAsFactors = FALSE)
+head(df)
+summary(df)
+
+n = nrow(df)
+```
+
+Our response variable is the binary variable `admit` (1 = admitted, 0 = not admitted), encoding whether a graduate school applicant was accepted. The predictors are the numerical variables `gre` and `gpa`.
+
+Firstly, we need to randomly initialize the weights in the $[-0.2,0.2]$ interval and the biases in $[-0.05, 0.05]$. The elements (the parameters to optimize) of our network are:
+
+* $W^{(1)}$: 2x2 matrix containing the weights of the hidden layer
+* $W^{(2)}$: 1x2 matrix containing the weights of the output layer
+* $b^{(1)}$: 2x1 vector of the biases of the hidden layer
+* $b^{(2)}$: scalar bias of the output layer
+
+Regarding the learning rate $\eta$ we chose $0.1$ to avoid both a too slow convergence of the training loop (with a very small $\eta$) and severe oscillations (with a big $\eta$). Additionally, we set a unique seed to guarantee the reproducibility and uniqueness of the results. 
+
+```{r}
+set.seed(27012000)
+id <- sample(1:n, 1)
+obs <- df[id,]
+
+x1 <- obs$gre
+x2 <- obs$gpa
+y <- obs$admit
+set.seed(27012000)
+W1 <- matrix(runif(4, -0.2, 0.2), nrow = 2, ncol = 2)
+W2 <- matrix(runif(2, -0.2, 0.2), nrow = 1, ncol = 2)
+b1 <- matrix(runif(2, -0.05, 0.05), nrow = 2, ncol = 1)
+b2 <- runif(1, -0.05, 0.05)
+```
+
+Let's visualize the selected observation and the initial weights and biases. 
+
+```{r}
+cat("Selected observation:\n")
+cat("x1 =", x1, "\n")
+cat("x2 =", x2, "\n")
+cat("y =", y, "\n\n")
+
+cat("Initial weights and biases:\n")
+cat("W1:\n")
+print(W1)
+cat("\nW2:\n")
+print(W2)
+cat("\nb1:\n")
+print(b1)
+cat("\nb2:", b2, "\n")
+```
+## Manual Calculations - Iteration 1
+
+We now perform the first training iteration step by step.
+
+### Forward Propagation
+
+Forward propagation is the first phase of the training step where the input features are sequentially transformed through the network's layers to produce the prediction. This output is then compared against the actual label using the binary cross-entropy to quantify the model's error for that specific pass.
+
+#### Hidden Layer
+
+First, we compute the pre-activations (the linear combinations): $$\mathbf{z}^{(1)} = W^{(1)}\mathbf{x} + \mathbf{b}^{(1)}$$ and activations: $$\mathbf{a}^{(1)} = \sigma(\mathbf{z}^{(1)})$$ 
+In our network the activations are sigmoids, to compute them we defined the following ad-hoc function. 
+
+```{r}
+# Input as a column vector
+x <- matrix(c(x1, x2), nrow = 2, ncol = 1)
+
+# Pre-activations
+z1 <- W1 %*% x + b1
+
+# Activation
+sigmoid <- function(z) { 1 / (1 + exp(-z)) }
+a1 <- sigmoid(z1)
+
+# Visualize
+cat("Hidden layer pre-activations z^(1):", z1)
+cat("\n\nHidden layer activations a^(1):", a1)
+```
+As expected the values of the activations are in the $[0,1]$ interval. Moreover, we observe that
+
+* for $z >> 0: \sigma(z) \rightarrow 1$
+* for $z << 0: \sigma(z) \rightarrow 0$
+
+#### Output Layer
+
+We now move to the output layer. We need to compute: $$z^{(2)} = W^{(2)}\mathbf{a}^{(1)} + b^{(2)}$$ and $$\hat{y} = \sigma(z^{(2)})$$
+
+```{r}
+# Pre-activation
+z2 <- W2 %*% a1 + b2
+
+# Output
+yhat <- sigmoid(z2)
+
+# Visualize
+cat("Output layer pre-activation z^(2):", z2)
+cat("\n\nOutput:", yhat)
+```
+The network is predicting that the probability of admission for this observation is $42\%$. If we were to apply the standard $0.5$ threshold we would misclassify this observation (since the true labes is $y=1$). 
+
+### Loss Computation
+
+We are using binary cross-entropy as the loss function. It is defined as: 
+$$L(y, \hat{y}) = -[y \log \hat{y} + (1 - y) \log(1 - \hat{y})]$$
+Where $y$ is the true label ($1$ in this case) and $\hat{y}$ is the probability predicted by the network ($0.423$ in this case). Let's compute it
+
+```{r}
+# Loss
+loss <- -(y * log(yhat) + (1-y) * log(1-yhat))
+cat("Binary cross-entropy loss:", loss)
+```
+As expected the loss is quite high, since we are predicting $\hat{y} = 0.423$ when the true $y=1$.
+
+### Backpropagation
+
+We now need to compute the gradients to update the parameters of the network.
+
+#### Output Layer Error
+
+We have seen that the error of the output layer is $\delta^{(2)} = \hat{y} - y$. 
+
+```{r}
+delta2 <- yhat - y
+cat("Output layer error delta^(2):", delta2)
+```
+The gradient of the loss with respect to the pre-activation of the second layer is approximately $-0.54$. A negative gradient suggests that in the next iteration $z^{(2)}$ must be increased to reduce the loss. This means that the prediction needs to be pushed towards 1. 
+
+#### Hidden Layer Error
+
+The hidden layer error is 
+$$\delta^{(1)} = \left(W^{(2)}\right)^T \delta^{(2)} \odot \sigma'\left(z^{(1)}\right)$$
+Where the derivative of the sigmoid is $\sigma'(\mathbf{z}^{(1)}) = \mathbf{a}^{(1)} \odot (1 - \mathbf{a}^{(1)})$
+
+```{r}
+sigma_prime_z1 <- a1 * (1 -a1)
+delta1 <- t(W2) %*% delta2 * sigma_prime_z1
+cat("Hidden layer error delta^(1):", delta1)
+```
+We observe that the gradients for $W^{(1)}$ and $b^{(1)}$ are zero. This means that the parameters of the hidden layer will remain unchanged in this iteration and therefore this part of the network will not learn. This phenomenon is called "vanishing gradients" and occurs here because the input values (for example `gre = 640`) are much larger than the small initial weights, causing the pre-activations to saturate the sigmoid. To address this, we could standardize the inputs before training or use ReLU/LeakyReLU activations in the hidden layers instead of sigmoids.
+
+### Weight and Bias Updates
+
+Let's now update the parameters following the rationale of the gradient method.
+
+* For the output layer we have: 
+
+$$W^{(2)} \leftarrow W^{(2)} - \eta \delta^{(2)}(\mathbf{a}^{(1)})^T$$
+$$b^{(2)} \leftarrow b^{(2)} - \eta \delta^{(2)}$$
+* For the hidden layer:
+
+$$W^{(1)} \leftarrow W^{(1)} - \eta \boldsymbol{\delta}^{(1)}\mathbf{x}^T$$
+$$\mathbf{b}^{(1)} \leftarrow \mathbf{b}^{(1)} - \eta \boldsymbol{\delta}^{(1)}$$
+
+Here $\eta$ represents the learning rate, a hyper-parameter that regulates the step size of our parameters. As said before, we set $\eta = 0.1$. Choosing an appropriate $\eta$ is important (we usually optimize it): if it is too small, convergence becomes very slow and there is the risk of the model getting trapped in a local minimum. Conversely, an excessively high $\eta$ can cause the parameters to surpass the global minimum, leading to unstable oscillations or failure to reach convergence. 
+
+```{r}
+# Learning rate
+eta <- 0.1
+
+# Update
+W2_new <- W2 - eta * delta2 %*% t(a1)
+b2_new <- b2 - eta * delta2
+
+W1_new <- W1 - eta * delta1 %*% t(x)
+b1_new <- b1 - eta * delta1
+
+cat("Updated W2:\n")
+print(W2_new)
+
+cat("\nPrevious W2:\n")
+print(W2)
+
+cat("\nUpdated b2:", b2_new, "\n")
+cat("Previous b2:", b2, "\n\n")
+
+cat("\n\nUpdated W1:\n")
+print(W1_new)
+
+cat("\nPrevious W1:\n")
+print(W1)
+
+cat("\nUpdated b1:", b1_new, "\n")
+cat("Previous b1:", b1, "\n")
+```
+As specified before, we observe that the parameters of the hidden layer $W^{(1)}$ and $b^{(1)}$ remain unchanged. Conversely, the bias of the output layer increased from $-0.039$ to $0.018$ (an increase of $\approx 0.0577$). Regarding $W^{(2)}$, both components increased by the same amount. This is because the hidden layer activations were both exactly approximately 1, causing the gradient to update both weights equally.
+
+## Iteration 2
+
+We now perform a complete iteration and verify that $L_{new} < L_{old}$.
+
+```{r}
+# Hidden layer
+z1_new <- W1_new %*% x + b1_new
+a1_new <- sigmoid(z1_new)
+
+# Output layer
+z2_new <- W2_new %*% a1_new + b2_new
+yhat_new <- sigmoid(z2_new)
+
+# Loss
+loss_new <- -(y * log(yhat_new) + (1 - y) * log(1 - yhat_new))
+
+# Compare
+cat("Loss iteration 1:", loss, "\n")
+cat("Loss iteration 2:", loss_new, "\n")
+cat("Loss decrease:", loss - loss_new, "\n\n")
+
+cat("Prediction iteration 1:", yhat, "\n")
+cat("Prediction iteration 2:", yhat_new, "\n")
+```
+As expected, the loss has decreased. The prediction for this observation was pushed towards 1 (from $0.42$ to $0.47$) even though would still be missclassified (applying the standard threshold). 
+
+## Iteration 3
+
+Let's perform another iteration and check the results.
+
+```{r}
+# Errors
+delta2_new <- yhat_new - y
+sigma_prime_z1_new <- a1_new * (1 - a1_new)
+delta1_new <- t(W2_new) %*% delta2_new * sigma_prime_z1_new
+
+# Update
+W2_new2 <- W2_new - eta * delta2_new %*% t(a1_new)
+b2_new2 <- b2_new - eta * delta2_new
+
+W1_new2 <- W1_new - eta * delta1_new %*% t(x)
+b1_new2 <- b1_new - eta * delta1_new
+
+# Hidden layer
+z1_new2 <- W1_new2 %*% x + b1_new2
+a1_new2 <- sigmoid(z1_new2)
+
+# Output layer
+z2_new2 <- W2_new2 %*% a1_new2 + b2_new2
+yhat_new2 <- sigmoid(z2_new2)
+
+# Loss
+loss_new2 <- -(y * log(yhat_new2) + (1 - y) * log(1 - yhat_new2))
+
+# Compare
+cat("Loss iteration 1:", loss, "\n")
+cat("Loss iteration 2:", loss_new, "\n")
+cat("Loss iteration 3:", loss_new2, "\n")
+cat("Loss decrease (iteration 2 vs 3):", loss_new - loss_new2, "\n\n")
+
+cat("Prediction iteration 1:", yhat, "\n")
+cat("Prediction iteration 2:", yhat_new, "\n")
+cat("Prediction iteration 3:", yhat_new2, "\n")
+
+```
+We observe that $\hat{y}$ is now above the $0.5$ threshold, therefore we would correctly classify this observation as "admitted". To summarize the three iterations: 
+
+* The loss decreased from 0.86 to 0.68 (reduction of $\approx 21\%$)
+* The prediction probability improved from $0.42$ to $0.51$
+
+# Manual Computation Verification
+
+We now adapt the functions from the provided Iris notebook to our binary classification problem. Since our target variable is already binary, no one-hot encoding is needed. The aim of this section is to perform the same computations done above through modular functions and verify that we obtain the same results. Then, we train the network on the complete training dataset and evaluate its performance on the test set.
+
+## Data normalization function
+
+The function below applies row-wise normalization by dividing each observation by its L2 norm. This ensures all input vectors have a unit length, which is a standard preprocessing step in the neural networks context.
+
+```{r}
+normalize_rows <- function(X) {
+  X <- as.matrix(X)
+  norm <- sqrt(rowSums(X^2))
+  norm[norm == 0] <- 1
+  X / norm
+}
+```
+
+We now check if our manual computation match the ones done with the functions.
+
+## Single observation setup for verification
+
+```{r}
+# Select numeric features
+selected_features <- c("gre", "gpa")
+
+# Column-vector convention, consistent with the manual formulas:
+# X has dimension 2 x 1 and Y has dimension 1 x 1.
+X <- matrix(as.numeric(obs[, selected_features]), nrow = 2, ncol = 1)
+Y <- matrix(obs$admit, nrow = 1, ncol = 1)
+```
+
+## Activation functions
+
+The functions below implements the sigmoid activations and its derivative.
+
+```{r}
+sigmoid <- function(x) {
+  1 / (1 + exp(-x))
+}
+
+sigmoid_deriv_from_activation <- function(a) {
+  # If a = sigmoid(z), then sigmoid'(z) = a * (1 - a)
+  a * (1 - a)
+}
+```
+
+## Forward propagation
+
+The function below implements the linear combinations and the activations (that are non-linear transformations) from the input layer to the output layer to generate the probabilities.
+
+```{r}
+forward_propagation <- function(X, W0, b0, W1, b1) {
+  # X contains observations by columns. For one observation, X is 2 x 1.
+  m <- ncol(X)
+  
+  Z_h <- W0 %*% X + matrix(rep(as.vector(b0), times = m),
+                            nrow = length(b0), ncol = m)
+  A_h <- sigmoid(Z_h)
+  
+  Z_o <- W1 %*% A_h + matrix(rep(as.vector(b1), times = m),
+                              nrow = length(b1), ncol = m)
+  A_o <- sigmoid(Z_o)
+  
+  list(A_h = A_h, A_o = A_o)
+}
+```
+
+## Back propagation
+
+The function below calculates the errors ($\delta$) for each layer. It uses the difference between predictions and targets in the output, then propagates this error to the hidden layer with the transpose of the weight matrix and the derivative of the activation function.
+
+```{r}
+backpropagation <- function(X, Y, A_h, A_o, W1) {
+  delta_o <- A_o - Y
+  dcost_dah <- t(W1) %*% delta_o
+  delta_h <- dcost_dah * sigmoid_deriv_from_activation(A_h)
+  list(delta_o = delta_o, delta_h = delta_h)
+}
+```
+
+## Update Weights and Bias
+
+The function below performs the update of the weigths and the biases by moving them in the opposite direction of the gradients multiplied by the learning rate.
+
+```{r}
+update_weights <- function(X, A_h, delta_o, delta_h, W0, b0, W1, b1, learning_rate) {
+  m <- ncol(X)
+  
+  W1 <- W1 - learning_rate * (delta_o %*% t(A_h)) / m
+  b1 <- b1 - learning_rate * rowMeans(delta_o)
+  
+  W0 <- W0 - learning_rate * (delta_h %*% t(X)) / m
+  b0 <- b0 - learning_rate * matrix(rowMeans(delta_h), nrow = nrow(b0), ncol = 1)
+  
+  list(W0 = W0, b0 = b0, W1 = W1, b1 = b1)
+}
+```
+
+## Initialization of weights and biases
+
+The function below assigns the initial values to weights and biases.
+
+```{r}
+initialize_network <- function(input_size, hidden_size, output_size, seed = 27012000) {
+  
+  set.seed(seed)
+  
+  W0 <- matrix(runif(input_size * hidden_size, -0.2, 0.2),
+               nrow = hidden_size, ncol = input_size)
+  
+  W1 <- matrix(runif(hidden_size * output_size, -0.2, 0.2),
+               nrow = output_size, ncol = hidden_size)
+  
+  b0 <- matrix(runif(hidden_size, -0.05, 0.05),
+               nrow = hidden_size, ncol = 1)
+  
+  b1 <- runif(output_size, -0.05, 0.05)
+  
+  list(W0 = W0, b0 = b0, W1 = W1, b1 = b1)
+}
+```
+
+## Loss function
+
+This is the binary-cross entropy loss function.
+
+```{r}
+cross_entropy_loss <- function(Y, A_o, eps = 1e-9) {
+  -mean(Y * log(A_o + eps) + (1 - Y) * log(1 - A_o + eps))
+}
+```
+
+# Neural network training
+
+The function below implements the full training of the network, epochs and learning rate must be specified.
+
+```{r}
+train_neural_network <- function(X_train, Y_train, epochs, learning_rate, batch_size, params) {
+  W0 <- params$W0
+  b0 <- params$b0
+  W1 <- params$W1
+  b1 <- params$b1
+  
+  num_samples <- ncol(X_train)
+  num_batches <- ceiling(num_samples / batch_size)
+  loss_history <- c()
+  
+  for (epoch in seq_len(epochs)) {
+    for (batch_idx in seq_len(num_batches)) {
+      batch_start <- (batch_idx - 1) * batch_size + 1
+      batch_end <- min(batch_idx * batch_size, num_samples)
+      
+      X_batch <- X_train[, batch_start:batch_end, drop = FALSE]
+      Y_batch <- Y_train[, batch_start:batch_end, drop = FALSE]
+      
+      # Forward propagation
+      fwd <- forward_propagation(X_batch, W0, b0, W1, b1)
+      
+      # Backpropagation
+      bp <- backpropagation(X_batch, Y_batch, fwd$A_h, fwd$A_o, W1)
+      
+      # Weight update
+      updated <- update_weights(X_batch, fwd$A_h, bp$delta_o, bp$delta_h,
+                                W0, b0, W1, b1, learning_rate)
+      W0 <- updated$W0
+      b0 <- updated$b0
+      W1 <- updated$W1
+      b1 <- updated$b1
+    }
+    
+    # Compute loss every 100 epochs, and also at the first epoch
+    if (epoch == 1 || epoch %% 100 == 0) {
+      fwd_all <- forward_propagation(X_train, W0, b0, W1, b1)
+      loss_epoch <- cross_entropy_loss(Y_train, fwd_all$A_o)
+      loss_history <- c(loss_history, loss_epoch)
+      cat(sprintf("Epoch %d, Loss: %.4f\n", epoch, loss_epoch))
+    }
+  }
+  
+  list(params = list(W0 = W0, b0 = b0, W1 = W1, b1 = b1),
+       loss_history = loss_history)
+}
+```
+
+## Initialize the network and hyperparameters
+
+```{r}
+input_size <- nrow(X)
+hidden_size <- 2
+output_size <- 1
+learning_rate <- 0.1
+```
+
+```{r}
+params_check <- initialize_network(input_size, hidden_size, output_size, seed = 27012000)
+
+fwd_check <- forward_propagation(X, params_check$W0, params_check$b0,
+                                 params_check$W1, params_check$b1)
+
+bp_check <- backpropagation(X, Y, fwd_check$A_h, fwd_check$A_o,
+                            params_check$W1)
+
+updated_check <- update_weights(X, fwd_check$A_h,
+                                bp_check$delta_o, bp_check$delta_h,
+                                params_check$W0, params_check$b0,
+                                params_check$W1, params_check$b1,
+                                learning_rate = learning_rate)
+
+# Forward propagation
+cat("\n  Hidden activations a1 match:", all.equal(as.vector(a1), as.vector(fwd_check$A_h)))
+cat("\n  Output prediction yhat match:", all.equal(as.vector(yhat), as.vector(fwd_check$A_o)))
+
+# Backpropagation
+cat("\n  Output error delta2 match:", all.equal(as.vector(delta2), as.vector(bp_check$delta_o)))
+cat("\n  Hidden error delta1 match:", all.equal(as.vector(delta1), as.vector(bp_check$delta_h)))
+
+# Weight update
+cat("\n  W1 (hidden weights) match:", all.equal(W1_new, updated_check$W0))
+cat("\n  b1 (hidden biases) match:", all.equal(b1_new, matrix(updated_check$b0, nrow = 2, ncol = 1)))
+cat("\n  W2 (output weights) match:", all.equal(W2_new, updated_check$W1))
+cat("\n  b2 (output bias) match:", all.equal(as.numeric(b2_new), as.numeric(updated_check$b1)))
+```
+All comparisons return TRUE, confirming that the implementation exactly matches the manual calculations done previously.
+
+## Train the network on the full dataset
+
+We now proceed to train the network on the complete dataset. We split the data into a training set (80% of observations) and a test set (20%). This is a standard practice that allows us to evaluate the model's generalization capability on unseen data. Before training, we apply L2 normalization to the input vectors. This rescales each observation to unit length, reducing the magnitude of the inputs and helping to prevent the vanishing gradients phenomenon that we observed before.
+
+```{r}
+# Train and Test splitting
+split_dataset_test_train <- function(X, Y, train_size = 0.7, seed = 123456) {
+  set.seed(seed)
+  n <- nrow(X)
+  idx <- sample(seq_len(n))
+  n_train <- floor(train_size * n)
+  train_idx <- idx[seq_len(n_train)]
+  test_idx <- idx[(n_train + 1):n]
+  list(
+    X_train = X[train_idx, , drop = FALSE],
+    Y_train = Y[train_idx, , drop = FALSE],
+    X_test = X[test_idx, , drop = FALSE],
+    Y_test = Y[test_idx, , drop = FALSE]
+  )
+}
+
+X <- as.matrix(df[, c("gre", "gpa")])
+Y <- matrix(df$admit, ncol = 1)
+
+train_test_data <- split_dataset_test_train(X, Y, train_size = 0.8, seed = 123456)
+
+X_train <- train_test_data$X_train
+Y_train <- train_test_data$Y_train
+X_test <- train_test_data$X_test
+Y_test <- train_test_data$Y_test
+
+# Apply Normalization
+X_train_norm <- normalize_rows(X_train)
+X_test_norm <- normalize_rows(X_test)
+
+# Transpose
+X_train_norm <- t(X_train_norm)   
+X_test_norm <- t(X_test_norm)     
+Y_train <- t(Y_train)             
+Y_test <- t(Y_test)
+
+# Parameters and Training
+input_size <- nrow(X_train_norm)
+hidden_size <- 2
+output_size <- 1
+learning_rate <- 0.1
+batch_size <- 1
+epochs <- 1000
+
+my_params <- initialize_network(input_size, hidden_size, output_size, seed = 27012000)
+trained <- train_neural_network(X_train_norm, Y_train, epochs = epochs, 
+                                        learning_rate = learning_rate , batch_size = batch_size, 
+                                        params = my_params)
+
+trainedNet <- trained$params
+loss_history <- trained$loss_history
+```
+We observe that the network does not learn after the first 100 epochs as the loss value remains the same along all the subsequent ones. This is because the L2 normalization divides each observation by its Euclidean norm,  which is dominated by gre (values around 600) and suppresses gpa (values around 3). As a result, the network receives nearly identical inputs and cannot learn. We now train the network with classical feature standardization (z-score), which centers each variable at zero mean and unit variance.
+
+```{r}
+# Standardize
+train_mean <- colMeans(X_train)
+train_sd <- apply(X_train, 2, sd)
+X_train_std <- scale(X_train, center = train_mean, scale = train_sd)
+X_test_std <- scale(X_test, center = train_mean, scale = train_sd)
+
+# Transpose
+X_train_std <- t(X_train_std)
+X_test_std <- t(X_test_std)
+
+# Parameters and Training
+input_size <- nrow(X_train_std)
+hidden_size <- 2
+output_size <- 1
+learning_rate <- 0.1
+batch_size <- 1
+epochs <- 5000
+
+my_params <- initialize_network(input_size, hidden_size, output_size, seed = 27012000)
+trained <- train_neural_network(X_train_std, Y_train, epochs = epochs, 
+                                        learning_rate = learning_rate , batch_size = batch_size, 
+                                        params = my_params)
+
+trainedNet <- trained$params
+loss_history <- trained$loss_history
+```
+## Check Model Performance
+
+```{r}
+# Predictions on Test Set
+fwd_test <- forward_propagation(X_test_std, trained$params$W0, 
+                                trained$params$b0, 
+                                trained$params$W1, 
+                                trained$params$b1)
+
+test_preds <- ifelse(fwd_test$A_o > 0.5, 1, 0)
+
+# Confusion Matrix
+conf_matrix <- table(Actual = as.vector(Y_test), Predicted = as.vector(test_preds))
+cat("Confusion Matrix:\n")
+print(conf_matrix)
+
+# Metrics
+accuracy <- sum(diag(conf_matrix)) / sum(conf_matrix)
+TP <- conf_matrix["1", "1"]
+FP <- conf_matrix["0", "1"]
+FN <- conf_matrix["1", "0"]
+precision <- TP / (TP + FP)
+recall <- TP / (TP + FN)
+f1 <- 2 * precision * recall / (precision + recall)
+
+cat("\nAccuracy:", round(accuracy * 100, 2), "%")
+cat("\nPrecision:", round(precision, 4))
+cat("\nRecall:", round(recall, 4))
+cat("\nF1-Score:", round(f1, 4))
+```
+```{r}
+plot(loss_history, type = "l", col = "red", lwd = 2,
+     xlab = "Epoch (x100)", ylab = "Loss",
+     main = "Training Loss Evolution")
+grid()
+
+```
+
+The model achieves a test accuracy of only $53.75\%$. The network predicts all observations as 'not admitted', resulting in zero recall for the positive class. This poor performance is explained by several reasons: the network architecture is small (only 2 hidden neurons) and the sigmoid activations suffer from vanishing gradients. Looking at the training loss, we observe that decreases rapidly in the first epochs and then converges very slowly, plateauing around $0.56$. In any case, we demonstrated the complete training pipeline of the neural network.
+
+## Extra: Tune the best model
+
+```{r, include = FALSE}
+# Grid search to find the best hyperparameter configuration
+grid <- expand.grid(
+  hidden_size = c(2, 4, 8, 16),
+  learning_rate = c(0.01, 0.1, 0.5, 1),
+  batch_size = c(1, 16, 32, 64)
+)
+
+best_accuracy <- 0
+best_config <- NULL
+
+for (i in 1:nrow(grid)) {
+  hs <- grid$hidden_size[i]
+  lr <- grid$learning_rate[i]
+  bs <- grid$batch_size[i]
+  
+  # Initialize and train
+  params <- initialize_network(2, hs, 1, seed = 27012000)
+  trained <- train_neural_network(X_train_std, Y_train, epochs = 500,
+                                  learning_rate = lr, batch_size = bs, params = params)
+  
+  # Evaluate on test set
+  fwd_test <- forward_propagation(X_test_std, trained$params$W0, trained$params$b0,
+                                  trained$params$W1, trained$params$b1)
+  preds <- ifelse(fwd_test$A_o > 0.5, 1, 0)
+  acc <- mean(as.vector(preds) == as.vector(Y_test))
+  
+  # Track best configuration
+  if (acc > best_accuracy) {
+    best_accuracy <- acc
+    best_config <- list(hidden = hs, lr = lr, batch = bs)
+  }
+}
+```
+
+```{r}
+cat("Best configuration:\n")
+cat("Hidden neurons:", best_config$hidden, "\n")
+cat("Learning rate:", best_config$lr, "\n")
+cat("Batch size:", best_config$batch, "\n")
+cat("Test accuracy:", round(best_accuracy * 100, 2), "%\n")
+```
+
+
+

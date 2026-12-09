@@ -1,0 +1,106 @@
+---
+title: "k-nn regression"
+subtitle: "Introduction to statistical Learning"
+author: "Pedro Delicado"
+output:
+  html_document:
+  pdf_document: default
+---
+
+```{r setup, include=FALSE}
+#knitr::opts_chunk$set(echo = FALSE, eval=FALSE, warning =FALSE, message=FALSE)
+knitr::opts_chunk$set(echo = TRUE, eval=TRUE)
+```
+
+The $k$ nearest-neighbor estimator of 
+$m(t)=E(Y|X=t)$ is defined as
+$$
+\hat{m}(t) = \frac{1}{|N_k(t)|} \sum_{i\in N_k(t)} y_i,
+$$
+where $N_k(t)$ is the neighborhood of $t$ defined by the $k$ closest points $x_i$ in the training sample.
+
+Read the Boston housing data from library `MASS`:
+```{r, echo=TRUE, eval=TRUE}
+library(MASS)
+data(Boston)
+```
+
+```{r, echo=TRUE, eval=FALSE}
+help(Boston)
+```
+
+Define $x$ and $y$ as follows:
+```{r, echo=TRUE, eval=TRUE, fig.asp=1, fig.width=4, fig.align='center'}
+x <- Boston$lstat # lower status of the population (percent)
+y <- Boston$medv # median value of owner-occupied homes in $1000s
+plot(x,y, xlab="x: lstat", ylab="y: medv")
+```
+
+1. Write a function for computing the $k$-nn estimator of $m(t)$ for a given value of $t_j\in \{t_1,\ldots,t_J\}$.
+
+```{r}
+knn_regr<- function(x, y, t=NULL, k=3, dist.method = "euclidean"){
+	nx <- length(y)
+	if (is.null(t)){ 
+		t<- as.matrix(x) 
+	} else {
+		t<-as.matrix(t)
+	}
+	nt <- dim(t)[1]
+	Dtx <- as.matrix( dist(rbind(t,as.matrix(x)),
+	method = dist.method) )
+	Dtx <- Dtx[1:nt,nt+(1:nx)]
+	mt <- numeric(nt)
+	for (j in 1:nt){
+		d_t_x <- Dtx[j,]
+		d_t_x_k <- sort(d_t_x,partial=k)[k]
+		N_t_k <- unname( which(d_t_x <= d_t_x_k) )
+		mt[j]=mean(y[N_t_k])
+	}
+	return(mt)
+}	
+```
+
+2. Then, define $t$ as a sequence from 1 to 40:
+`t <- 1:40`.
+```{r}
+t <- 1:40
+```
+
+3. Estimate $m($`t[j]`$)$ for $j=1,\ldots,40$ using $k=50$.
+```{r}
+k <- 50
+mt <- knn_regr(x, y, t=t, k=k, dist.method = "euclidean")
+```
+
+4. Plot `y` against `x`. Then represent the estimated regression function.
+```{r}
+plot(x,y,col=8, xlab="x: lstat", ylab="y: medv")
+lines(t,mt,col=2,lwd=4)
+title(main=paste0("k-nn with k=",k))
+```
+
+5. Repeat the same exercise using different values of $k$. 
+```{r}
+k <- 150
+mt <- knn_regr(x, y, t=t, k=k, dist.method = "euclidean")
+plot(x,y,col=8, xlab="x: lstat", ylab="y: medv")
+lines(t,mt,col=2,lwd=4)
+title(main=paste0("k-nn with k=",k))
+```
+
+```{r}
+k <- 15
+mt <- knn_regr(x, y, t=t, k=k, dist.method = "euclidean")
+plot(x,y,col=8, xlab="x: lstat", ylab="y: medv")
+lines(t,mt,col=2,lwd=4)
+title(main=paste0("k-nn with k=",k))
+```
+
+```{r}
+k <- 5
+mt <- knn_regr(x, y, t=t, k=k, dist.method = "euclidean")
+plot(x,y,col=8, xlab="x: lstat", ylab="y: medv")
+lines(t,mt,col=2,lwd=4)
+title(main=paste0("k-nn with k=",k))
+```

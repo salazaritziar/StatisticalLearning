@@ -1,0 +1,685 @@
+---
+title: "Smoothing and Regression Splines: Bikes in Washington"
+author: "Group 4: Gonzalo Jaén, Itziar Salazar and Vittorio Zanini"
+date: "April 2026"
+output:
+  pdf_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+    code_folding: show
+  word_document:
+    toc: true
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+\newpage
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Introduction
+
+The file `bikes.Washington.Rdata` contains information on the
+bike-sharing rental service in Washington D.C., USA, corresponding to
+years 2011 and 2012. This file contains only one data frame, bikes, with
+731 rows (one for each day of years 2011 and 2012, that was a leap year)
+and 9 columns:
+
+-   `instant`: row index, going from 1 to 731.
+-   `yr`: year (0:2011, 1:2012).
+-   `dayyr`: day of the year (from 1 to 365 for 2011, and from 1 to 366
+    for 2012)-
+-   `weekday`: day of the week (0 for Sunday, 1 for Monday, ..., 6 for
+    Saturday).
+-   `workingday`: if day is neither weekend nor holiday is 1, otherwise
+    is 0.
+-   `temp`: temperature in Celsius.
+-   `hum`: humidity in %.
+-   `windspeed`: wind speed in miles per hour.
+-   `cnt`: count of total rental bikes. In this exam we consider this
+    variable as continuous.
+
+# Previous steps
+
+First, we load the `bikes.Washington.Rdata` file, which contains daily
+information on the Washington D.C. bike-sharing service from 2011 and
+2012.
+
+Secondly, we load the libraries containing the R functions needed for
+the correct development of the practice such as `splines`.
+
+```{r}
+#Load data
+load("bikes.Washington.Rdata")
+#Load libraries
+library(splines)
+```
+
+Finally, and for the same purpose, we load the `logistic.IRWLS.splines`
+function from ATENEA.
+
+```{r pressure, echo=FALSE}
+
+#Load logistic.IRWLS.splines 
+# (c) Pedro Delicado
+logistic.IRWLS.splines <- function(x,y,weights.out=1,x.new=x,
+                           df=6,spar=NULL, 
+                           all.knots = FALSE, nknots = .nknots.smspl,  
+                           max.iter=10,eps.beta=1e-5,
+                           plts=FALSE){
+  if (plts&(dim(as.matrix(x))[2]>1)){
+    plts<-FALSE
+    warning("Plots are valid only when dim(x)[2]==1")
+  }
+  # Step 0
+  stop.rule <- FALSE
+  iter <- 0
+  theta.0 <- fitted(lm(y~x)) 
+  
+  while (!stop.rule){
+    iter <- iter + 1 
+    # step 1
+    p <- p.from.theta(theta.0)
+    ps.e <- (y-p)/(p*(1-p))
+    z <- theta.0 + ps.e 
+    wt <- p*(1-p) *weights.out
+    
+    if (plts){
+      op<-par(mfrow=c(1,2))
+      plot(x,y,cex=8*wt)
+      lines(x,p,col=2)
+      plot(x,z,cex=8*wt)
+      lines(x,theta.0,col=2)
+      par(op)
+    }
+    
+    spline.1 <- smooth.spline(x,z,w=wt,df=df,spar=spar,
+                              all.knots = all.knots,
+                              nknots = nknots) 
+    #theta.1 <- spline.1$y - original code line 
+    theta.1 <- predict(spline.1, x)$y #modification to accept duplicated values
+    
+    # checking stop rules
+    if ((iter>=max.iter)|(sum((theta.1-theta.0)^2)<eps.beta)){
+      stop.rule<-TRUE
+    } else {
+      theta.0 <- theta.1
+    }
+  }
+  
+  p <- p.from.theta(theta.1)
+  resid.devi <- sum(-2*dbinom(y,1,p,log=TRUE))
+  
+  return(list(fitted.values=p,
+              theta.x=theta.1,
+              df=spline.1$df,
+              predicted.values=p.from.theta(predict(spline.1,x=x.new)$y),
+              residual.deviance=resid.devi)
+  )
+} 
+
+
+# This is an auxiliary function for logistic.IRWLS.splines
+#
+# p.from.theta(theta,x) 
+# computes the vector of probabilities p, with elements
+# p_i=\hat{Pr}(Y_i=1|X=x_i), i=1,...,n,
+# where x_i is the ith row of matrix "x",
+# a logistic link is assumed, and "theta" is the vector 
+# with the nonparametric estimations of 
+# log( Pr(Y_i=1|X=x_i)/(1-Pr(Y_i=1|X=x_i)) ), i=1,...,n.
+p.from.theta <- function(theta.x){
+  p.x <- 1/(1+exp(-theta.x))
+  return(p.x)
+}
+
+```
+
+*Note on the modification*: We modified the provided function to ensure
+its correct execution with our data. Indeed, inside the while loop the
+original code updates the `theta` values as follows:
+`theta.1 <- spline.1$y`. We modified this line in such way:
+`theta.1 <- predict(spline.1, x)$y`. This change was proper because the
+variable `temp` represents the daily temperature records for $731$ days,
+meaning there are necessarily duplicated values. The function
+`smooth.spline()` aggregates identical $x$ values and consequently the
+object `spline.1$y` is shorter than the original $n=731$. To avoid this
+we use `predict(spline.1, x)$y` forcing the model to evaluate the fitted
+spline in all $x$ values.
+
+# Exercise 1
+
+We want to estimate the regression function $m(\text{instant})$ of the
+variable `cnt` (total rental bikes) as a function of `instant`. We will
+use cubic regression splines estimated with the function
+`smooth.splines`, choosing the smoothing parameter $\lambda$ by
+Generalized Cross Validation (GCV).
+
+```{r}
+x.1 <- bikes$instant
+y.1 <- bikes$cnt
+n <- length(x.1)
+
+# Fit cubic smoothing spline with GCV
+fit.gcv <- smooth.spline(x.1, y.1, cv = FALSE)  # cv=FALSE meaning GCV 
+fit.gcv 
+
+```
+
+## Part 1.a
+
+We conclude that the smoothing parameter $\lambda$ value selected by
+GCV, after conducting 11 interactions, is $1.005038e-07$. This value is
+very small, therefore we would expect that the curve follows the data
+more closely.
+
+```{r lambda}
+lambda <- fit.gcv$lambda
+cat("Lambda (penalty parameter):", lambda, "\n")
+```
+
+## Part 1.b
+
+Similarly, the equivalent number of degrees of freedom corresponding to
+the chosen $\lambda$ are $93.340$. This measures the complexity of the
+fitted model: a larger $df$ corresponds to a more flexible curve. With
+$df \approx 93.3$, the model is quite flexible.
+
+```{r df}
+df.gcv <- fit.gcv$df
+cat("Equivalent degrees of freedom (df):", df.gcv, "\n")
+```
+
+## Part 1.c
+
+By default, `smooth.spline` places a knot at each unique predictor
+value. Since `instant`takes integer values from 1 to 731 with no repeated
+observations, there are 731 distinct values. However, R's
+`smooth.spline` does not always use all unique values as knots. For
+large samples, it applies a knot-quantile selection strategy to reduce the
+computational cost. The actual number of knots used is stored in
+`fit.gcv$fit$nk.` However, this includes four boundary knots added for
+the cubic spline basis. Therefore, the number of interior knots is
+`nk - 4`, so $136$ - $4$ = $132$.
+
+```{r}
+n.knots.used <- fit.gcv$fit$nk
+cat("Number of knots used:", n.knots.used, "\n")
+```
+We display the knot sequence used by smooth.spline. The values are expressed on a normalized scale in $[0,1]$
+and we observe the four boundary knots as repeated values of 0 and 1 at the extremes.
+
+```{r}
+fit.gcv$fit$knot #observe boundary knots 
+```
+## Part 1.d
+
+Here we visualize the estimated regression function via scatter plot.
+Concluding that the fitted smoothing spline captures the main features
+of the data quite well.
+
+```{r}
+#Visualization
+plot(x.1, y.1, col = "grey70", pch = 20,
+     xlab = "instant (day index)", ylab = "cnt (total bike rentals)",
+     main = "Smoothing spline cnt ~ instant via GCV")
+lines(fit.gcv, col = "blue", lwd = 2) #overlay the fitted smoothing curve
+legend("topleft", #add legend 
+       legend = c("Observed data",
+                  paste0("Smoothing spline (df=", round(df.gcv, 1), ")")),
+       col = c("grey70", "blue"),
+       pch = c(20, NA),
+       lty = c(NA, 1),
+       bty = "n")
+```
+
+## Part 1.e
+
+Now we will estimate *m*(`instant`) by unpenalized regression splines
+combining the R functions `bs` and `lm`, using the knots. For a cubic
+B-spline basis (degree = 3) with an intercept, the total degrees of
+freedom are equal to $K + 4$, where $K$ is the number of knots.
+Therefore, to mimic the flexibility of the penalized model, we set the
+number of internal knots to $df - 4$.
+
+`my.knots <- quantile(instant, ((1:n.knots)-.5)/n.knots)`
+
+where *n.knots* is the previous value of `df` minus 4.
+
+```{r}
+n.knots <- round(df.gcv) - 4 #as indicated
+my.knots <- quantile(x.1, ((1:n.knots) - 0.5) / n.knots)
+basis.unp <- bs(x = x.1, knots = my.knots, intercept = TRUE, degree = 3) #build b-spline basis
+lm.spl <- lm(y.1 ~ basis.unp - 1) #fit unpenalised regr spline
+
+y1.hat.unp <- lm.spl$fitted.values #precited values
+```
+
+## Part 1.f
+
+Let's visually compare the penalized smoothing spline and the
+unpenalized regression spline.
+
+```{r, echo=FALSE}
+#Visualization - Regression comparison
+plot(x.1, y.1, col = "grey70", pch = 20,
+     xlab = "instant (day index)", ylab = "cnt (total bike rentals)",
+     main = "Penalized vs. Unpenalized")
+lines(fit.gcv, col = "blue", lwd = 2)
+lines(x.1, y1.hat.unp, col = "red", lwd = 2, lty = 2)
+legend("topleft",
+       legend = c("Observed data",
+                  paste0("Smoothing spline (df approx ", round(df.gcv, 1), ")"),
+                  paste0("Unpenalized spline (", n.knots, " knots)")),
+       col = c("grey70", "blue", "red"),
+       pch = c(20, NA, NA),
+       lty = c(NA, 1, 2),
+       lwd = c(NA, 2, 2),
+       bty = "n")
+
+```
+
+Both the penalized smoothing spline and the unpenalized regression
+spline produce very similar fits, nearly identical estimates of
+m(instant). This is theoretically expected since they have been designed
+to have a similar number of degrees of freedom. Thus being:
+
+-   Via cubic regression splines "`smooth.splines`" $df \approx 93.3$
+
+-   Via unpenalized regression splines "`bs`" and "`lm`" $df \approx 89$
+
+However, we observe that unpenalized spline shows slightly higher local flexibility in some regions, for example toward the end of the observed period. This is also theoretically expected since the penalized spline explicitly smoothes the curve via the penalization term, while the unpenalized spline controls flexibility only through the number of knots, leaving more freedom to follow the local patterns in the data.  
+
+# Exercise 2
+
+We now define a new binary response variable `cnt.5000` taking the value of
+1 for days such that the number of total rental bikes is greater than or
+equal to 5000, and 0 otherwise.
+
+We use the function `logistic.IRWLS.splines` to fit a non-parametric
+binary regression `cnt.5000` as a function of the temperature, fixing
+the equivalent number of parameters to `df=6`.
+
+```{r, warning=FALSE}
+#new binary var
+bikes$cnt.5000 <- as.integer(bikes$cnt >= 5000)
+
+x.2    <- bikes$temp
+y.2    <- bikes$cnt.5000
+
+x.new <- seq(min(x.2), max(x.2), length.out = 300) #fine grid
+
+#fit nonparametric logistic regression df = 6
+fit.irwls <- logistic.IRWLS.splines(
+  x = x.2,
+  y = y.2,
+  x.new = x.new,
+  df = 6,
+  plts = FALSE #no plots generated by default
+)
+
+```
+
+We conclude that the estimated probability of having 5000 or more
+rentals exceeds 0.5 for temperatures roughly between $20.69 °C$ and
+$32.36 °C$.
+
+```{r, echo=FALSE, warning=FALSE}
+#range of temperatures pr > 0.5
+above.50 <- x.new[fit.irwls$predicted.values > 0.5]
+cat("Temperatures where Pr(cnt >= 5000 | temp) > 0.5:\n")
+cat(sprintf("  From %.2f °C  to  %.2f °C\n", min(above.50), max(above.50)))
+```
+
+```{r, echo=FALSE}
+#Visualization
+plot(x.2, y.2, pch = 16, col = "grey",
+     xlab = "Temperature",
+     ylab = "Pr(cnt >= 5000 | temp)",
+     main = "IRWLS (df = 6)")
+lines(x.new, fit.irwls$predicted.values, col = "blue", lwd = 2)
+abline(h = 0.5, lty = 2, col = "red")
+legend("topleft",
+       legend = c("Observed data", "Estimated Pr(cnt >= 5000 | temp)", "Threshold 0.5"),
+       col = c("grey", "blue", "red"),
+       pch = c(16, NA, NA),
+       lty = c(NA, 1, 2),
+       lwd = c(NA, 2, 1),
+       bty = "n")
+
+```
+Again we observe that the probability exceeds 0.5 roughly between
+20.69°C and 32.36°C. This makes sense: bike rentals peak during warm
+days and are low during cold and excessively hot times.
+
+To avoid arbitrarily choosing the complexity of the curve, we tune the
+`df` parameter using 5-fold cross-validation using `df.v = 3:15` as the
+set of possible values. Since this is a classification problem, Mean
+Squared Error (MSE) is not the best metric because we have a binary response and the model produces estimated probabilities. Instead, we use the mean log-likelihood. Thus, the optimal `df` will be the one that maximizes
+the log-likelihood on the out-of-bag folds.
+
+```{r}
+
+logistic_kcv <- function(x, y, df.v, k = 5, seed = 123, make_plot = TRUE) {
+  
+  n.2 <- length(y)
+  n.dfs <- length(df.v)
+  
+  set.seed(seed)
+  fold_id <- sample(rep(1:k, length.out = n.2))  #assign obs to k folds
+  loglik_kcv <- numeric(n.dfs)  #to accumulate loglikelihood across folds
+  
+  for (fold in 1:k) {
+    #divide test-training folds
+    idx_te <- which(fold_id == fold)
+    idx_tr <- setdiff(1:n.2, idx_te)
+    
+    x_tr <- x[idx_tr]
+    y_tr <- y[idx_tr]
+    x_te <- x[idx_te]
+    y_te <- y[idx_te]
+    
+    n_val <- length(idx_te)
+    
+    for (d in seq_along(df.v)) {
+      df.d <- df.v[d] #evaluate df
+      
+      #fit on training fold predict on test fold
+      fit_fold <- logistic.IRWLS.splines(
+        x  = x_tr, y = y_tr,
+        x.new = x_te, df = df.d,
+        plts = FALSE
+      )
+      
+      #predicted prob
+      p.hat <- pmin(pmax(fit_fold$predicted.values, 1e-10), 1 - 1e-10) #avoid log(0)
+      
+      #accumulate log-likelihood on test fold
+      loglik_kcv[d] <- loglik_kcv[d] + 
+        sum(y_te * log(p.hat) + (1 - y_te) * log(1 - p.hat))
+    }
+  }
+  
+  loglik_kcv <- loglik_kcv / n.2  #average error
+  df_star <- df.v[which.max(loglik_kcv)]  #select optimal df by max log-likelihood
+  
+  #results
+  results <- data.frame(
+    df = df.v,
+    loglik_kcv = signif(loglik_kcv, 4)
+  )
+  
+  cat("Optimal df:", df_star,
+      "| Mean log-likelihood CV:", signif(max(loglik_kcv), 4), "\n")
+  
+  if (make_plot) {
+    plot(df.v, loglik_kcv,
+         xlab = "df",
+         ylab = "Mean log-likelihood (CV)",
+         main = paste0("K-fold CV (k = ", k, ") — Log-likelihood"),
+         pch  = 19, col = "steelblue")
+    abline(v = df_star, col = "red", lwd = 0.75, lty = 2)
+    legend("bottomright",
+           legend = c("CV log-likelihood", paste0("Optimal df = ", df_star)),
+           col = c("steelblue", "red"),
+           pch = c(19, NA),
+           lty = c(NA, 2),
+           lwd = c(NA, 0.75),
+           bty = "n") 
+  }
+  
+  return((list(
+    results = results,
+    df_star = df_star,
+    loglik_cv = loglik_kcv
+  )))
+}
+
+df.v  <- 3:15
+cv_result <- logistic_kcv(x = x.2, y = y.2, df.v = df.v, k = 5, seed = 123)
+
+fit.final <- logistic.IRWLS.splines( #we do IRWLS again with the optimal df
+  x     = x.2,
+  y     = y.2,
+  x.new = x.new,
+  df    = cv_result$df_star,
+  plts  = FALSE
+)
+```
+The cross-validation indicates that $df=7$ is the optimal choice to
+maximize the predictive power avoiding overfitting. We now refit the
+model on the entire dataset using this parameter.
+
+Numerically, both 6 and 7 $df$, provide almost the same temperature
+interval for the estimated probability of having 5000 or more rentals
+exceeding 0.5, thus yielding values of $20.69 °C$ till $32.25 °C$.
+
+```{r}
+#range of temperatures pr > 0.5
+above.5 <- x.new[fit.final$predicted.values > 0.5]
+cat("Temperatures where Pr(cnt >= 5000 | temp) > 0.5:\n")
+cat(sprintf("  From %.2f °C  to  %.2f °C\n", min(above.5), max(above.5)))
+```
+
+We confirm that in a visual way, overlapping the two estimated
+probability curves.
+
+```{r}
+
+#Visualization
+plot(x.2, y.2, pch = 16, col = "grey",
+     xlab = "Temperature",
+     ylab = "Pr(cnt >= 5000 | temp)",
+     main = "Nonparametric logistic regression: df = 6 vs df = 7")
+lines(x.new, fit.final$predicted.values, col = "blue", lwd = 2.5)  
+lines(x.new, fit.irwls$predicted.values, col = "green", lwd = 2.5)
+abline(h = 0.5, lty = 3, col = "red", lwd = 1.5)
+legend("topleft",
+       legend = c("Observed data", 
+                  "df=6", 
+                  "df=7 (CV optimal)", 
+                  "Threshold 0.5"),
+       col = c("grey", "blue", "green", "red"),
+       pch = c(16, NA, NA, NA),
+       lty = c(NA, 1, 1, 3),   
+       lwd = c(NA, 2.5, 2.5, 1.5),
+       bty = "n")
+
+```
+
+The two curves are very close since $df = 6$ and the optimal $df=7$
+provide very similar levels of flexibility. However, the optimal curve
+chosen by Cross-Validation slightly adjusts better the peaks.
+
+
+### Funcion de test
+
+
+```{r}
+
+# ESTIMATOR
+
+logistic.IRWLS.splines <- function(x,y,weights.out=1,x.new=x,
+                           df=6,spar=NULL, 
+                           all.knots = FALSE, nknots = .nknots.smspl,  
+                           max.iter=10,eps.beta=1e-5,
+                           plts=FALSE){
+  if (plts&(dim(as.matrix(x))[2]>1)){
+    plts<-FALSE
+    warning("Plots are valid only when dim(x)[2]==1")
+  }
+  # Step 0
+  stop.rule <- FALSE
+  iter <- 0
+  theta.0 <- fitted(lm(y~x)) 
+  
+  while (!stop.rule){
+    iter <- iter + 1 
+    # step 1
+    p <- p.from.theta(theta.0)
+    ps.e <- (y-p)/(p*(1-p))
+    z <- theta.0 + ps.e 
+    wt <- p*(1-p) *weights.out
+    
+    if (plts){
+      op<-par(mfrow=c(1,2))
+      plot(x,y,cex=8*wt)
+      lines(x,p,col=2)
+      plot(x,z,cex=8*wt)
+      lines(x,theta.0,col=2)
+      par(op)
+    }
+    
+    spline.1 <- smooth.spline(x,z,w=wt,df=df,spar=spar,
+                              all.knots = all.knots,
+                              nknots = nknots) 
+    #theta.1 <- spline.1$y - original code line 
+    theta.1 <- predict(spline.1, x)$y #modification to accept duplicated values
+    
+    # checking stop rules
+    if ((iter>=max.iter)|(sum((theta.1-theta.0)^2)<eps.beta)){
+      stop.rule<-TRUE
+    } else {
+      theta.0 <- theta.1
+    }
+  }
+  
+  p <- p.from.theta(theta.1)
+  resid.devi <- sum(-2*dbinom(y,1,p,log=TRUE))
+  
+  return(list(fitted.values=p,
+              theta.x=theta.1,
+              df=spline.1$df,
+              predicted.values=p.from.theta(predict(spline.1,x=x.new)$y),
+              residual.deviance=resid.devi)
+  )
+} 
+
+
+# This is an auxiliary function for logistic.IRWLS.splines
+#
+# p.from.theta(theta,x) 
+# computes the vector of probabilities p, with elements
+# p_i=\hat{Pr}(Y_i=1|X=x_i), i=1,...,n,
+# where x_i is the ith row of matrix "x",
+# a logistic link is assumed, and "theta" is the vector 
+# with the nonparametric estimations of 
+# log( Pr(Y_i=1|X=x_i)/(1-Pr(Y_i=1|X=x_i)) ), i=1,...,n.
+p.from.theta <- function(theta.x){
+  p.x <- 1/(1+exp(-theta.x))
+  return(p.x)
+}
+
+# FUNCION
+
+logistic_kcv <- function(x, y, df.v, k = 5, seed = 123, make_plot = TRUE) {
+  
+  n.2 <- length(y)
+  n.dfs <- length(df.v)
+  
+  set.seed(seed)
+  fold_id <- sample(rep(1:k, length.out = n.2))  #assign obs to k folds
+  loglik_kcv <- numeric(n.dfs)  #to accumulate loglikelihood across folds
+  misclass_kcv <- numeric(n.dfs) #to accumulate misclassification errors across folds
+  
+  for (fold in 1:k) {
+    #divide test-training folds
+    idx_te <- which(fold_id == fold)
+    idx_tr <- setdiff(1:n.2, idx_te)
+    
+    x_tr <- x[idx_tr]
+    y_tr <- y[idx_tr]
+    x_te <- x[idx_te]
+    y_te <- y[idx_te]
+    
+    n_val <- length(idx_te)
+    
+    for (d in seq_along(df.v)) {
+      df.d <- df.v[d] #evaluate df
+      
+      #fit on training fold predict on test fold
+      fit_fold <- logistic.IRWLS.splines(
+        x  = x_tr, y = y_tr,
+        x.new = x_te, df = df.d,
+        plts = FALSE
+      )
+      
+      #predicted prob
+      p.hat <- pmin(pmax(fit_fold$predicted.values, 1e-10), 1 - 1e-10) #avoid log(0)
+      
+      #accumulate log-likelihood on test fold
+      loglik_kcv[d] <- loglik_kcv[d] + 
+        sum(y_te * log(p.hat) + (1 - y_te) * log(1 - p.hat))
+      
+      
+      # accumulate misclassification error on test fold 
+      pred.class <- as.numeric(p.hat >= 0.5)
+      misclass_kcv[d] <- misclass_kcv[d] + sum(pred.class != y_te)
+        
+      }
+  }
+  
+  loglik_kcv <- loglik_kcv / n.2  #average log-likelihood
+  misclass_kcv <- misclass_kcv / n.2 # misclassification rate
+
+  
+  df_star_loglik <- df.v[which.max(loglik_kcv)]  #select optimal df by max log-likelihood
+  df_star_misclass <- df.v[which.min(misclass_kcv)] #select optimal df by min misclassification error
+  
+  #results
+  results <- data.frame(
+    df = df.v,
+    loglik_kcv = signif(loglik_kcv, 4),
+    misclass_kcv = signif(misclass_kcv, 4)
+  )
+  
+  cat("Optimal df (loglik):", df_star_loglik,
+      "| Mean log-likelihood CV:", signif(max(loglik_kcv), 4), "\n")
+    cat("Optimal df (misclass):", df_star_misclass,
+      "| Misclassification rate CV:", signif(min(misclass_kcv), 4), "\n")
+  
+  
+  if (make_plot) {
+  plot(df.v, loglik_kcv,
+       xlab = "df", ylab = "Mean log-likelihood (CV)",
+       main = paste0("K-fold CV (k = ", k, ") — Log-likelihood"),
+       pch = 19, col = "steelblue")
+  abline(v = df_star_loglik, col = "red", lwd = 0.75, lty = 2)
+  legend("bottomright",
+         legend = c("CV log-likelihood", paste0("Optimal df = ", df_star_loglik)),
+         col = c("steelblue", "red"),
+         pch = c(19, NA), lty = c(NA, 2), lwd = c(NA, 0.75),
+         bty = "n")
+}
+  
+  return(list(
+  results = results,
+  df_star_loglik = df_star_loglik,
+  df_star_misclass = df_star_misclass,
+  loglik_cv = loglik_kcv,
+  misclass_cv = misclass_kcv
+  ))
+}
+
+# CHIAMATA
+
+df.v  <- 3:15
+cv_result <- logistic_kcv(x = x.2, y = y.2, df.v = df.v, k = 5, seed = 123)
+
+fit.final <- logistic.IRWLS.splines( #we do IRWLS again with the optimal df
+  x     = x.2,
+  y     = y.2,
+  x.new = x.new,
+  df    = cv_result$df_star_loglik,
+  plts  = FALSE
+)
+```
+

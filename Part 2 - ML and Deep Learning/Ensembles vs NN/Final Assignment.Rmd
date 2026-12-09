@@ -1,0 +1,1592 @@
+---
+title: "Construction and validation of complex classifiers"
+author: "Group 4: Gonzalo Jaén, Itziar Salazar and Vittorio Zanini"
+date: "May 2026"
+output:
+  pdf_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+    code_folding: show
+  word_document:
+    toc: true
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+knitr::opts_chunk$set(echo = TRUE, results = "hold")
+```
+
+```{r, include=FALSE}
+# Load libraries
+library(ggplot2)
+library(tidyr)
+library(tidyverse)
+library(dplyr)
+library(purrr)
+library(caret)         
+library(rpart)         
+library(rpart.plot)    
+library(randomForest)  
+library(xgboost)       
+library(nnet)          
+library(pROC)          
+library(mice)          
+library(corrplot)      
+library(gridExtra)
+library(vip)           
+library(ROCR) 
+library(naniar)
+library(pheatmap)
+library(kableExtra)
+library(xgboost)
+```
+
+\newpage
+
+# Introduction
+
+The objective of this report is to build, validate and compare different
+supervised classification methods for a binary classification problem.
+We will compare:
+
+1.  A simple and interpretable classifier based on **decision trees**.
+
+2.  More sophisticated classifiers based on **ensemble methods** (Random
+    Forest and Gradient Boosting via XGBoost).
+
+3.  A "black box" type of classifier based on **neural networks**.
+
+Not only is obtaining good predictive performance valued, but the
+trade-off between the following is also analyzed:
+
+-   interpretability,
+-   predictive performance,
+-   model complexity,
+-   and computational cost.
+
+# About the dataset
+
+The dataset we are working with simulates a case-control metabolomics
+study whose objective is to predict the presence or absence of a
+metabolic disease from molecular profiles obtained using omics
+technologies.
+
+Each row of the dataset corresponds to an individual, while the columns
+represent the relative concentrations of different metabolites
+quantified in biological samples.
+
+The problem presented is a binary classification problem between:
+
+-   **control**: healthy individuals,
+-   **case**: individuals with the disease.
+
+The predictor variables correspond to quantitative metabolites and
+present characteristics typical of omics data: correlated variable
+groups, redundant variables, moderate biological signal, noise, possible
+non-linear relationships, and missing values.
+
+## Data exploration and preprocessing
+
+```{r}
+# Reproductibility and data loading
+seed <- 2026
+set.seed(seed)
+data <- read.csv("metabolomics_group_04.csv", stringsAsFactors = FALSE)
+```
+
+Before building the classifiers, we will perform an initial exploration
+of the dataset and discuss the suitability of the data.
+
+```{r}
+# Prior exploratory data analysis
+#head(data)
+cat("Dimensions:", nrow(data), "x", ncol(data), "\n")
+
+```
+
+The dataset contains $450$ individuals and $252$ columns composed by 1
+identifier (`sample_id`), 1 response variable (`disease_statues`) and
+250 quantitative metabolities (from `M001` to `M250`). We can see that
+we are working with a significative number of predictors $p = 250$,
+compared to the sample size $n=450$, which implies a **risk of
+overfitting**. More complex models could easily memorize the training
+data, so regularization and proper cross-validation are essential.
+
+Additionally, the dataset presents a **good balance between controls and
+cases**, thus accounting for $233$ and $217$ respectively. Suggesting
+that the application of rebalancing techniques won't be necessary.
+
+```{r}
+
+vars_met <- setdiff(names(data), c("sample_id", "disease_status"))
+colours <- c(case = "darkred", control = "darkblue")
+
+# Distribution of the response variable 
+
+t_resp <- table(data$disease_status)
+df_resp <- data.frame(group = names(t_resp), n = as.integer(t_resp))
+df_resp$pct <- round(df_resp$n / sum(df_resp$n) * 100, 1)
+
+# Visualisation 
+
+ggplot(df_resp, aes(group, n, fill = group)) +
+  geom_bar(stat = "identity") +
+  geom_text(aes(label = paste0(n, " (", pct, "%)")), vjust = -0.3) +
+  scale_fill_manual(values = colours) +
+  theme_minimal()
+
+```
+
+### Missing values (NAs) 
+
+Missing values appear in all $250$ metabolite columns, with a maximum of
+13.1% (`M018`) and the majority below 10%.
+
+```{r}
+
+# NAs summary
+cat("Total number of missing values:", sum(is.na(data)), "\n")
+cat("Percentage of missing values:",
+    round(mean(is.na(data)) * 100, 2), "%\n")
+
+# NAs by variable
+miss_var <- sort(colMeans(is.na(data)) * 100, decreasing = TRUE)
+
+cat("Top 10 variables with the highest percentage of missing values:\n")
+print(head(miss_var, 10))
+
+# Visualization 
+
+#global overview 
+vis_miss(data[, c("disease_status", vars_met)]) +
+  theme(
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank()
+  )
+#per variable
+na_var_pct <- colMeans(is.na(data[, vars_met])) * 100
+df_na_var <- data.frame(pct_na = na_var_pct)
+
+plot_df_na_var <- ggplot(df_na_var, aes(x = pct_na)) +
+  geom_histogram(bins = 40, fill = "lightgreen", color = "white") +
+  labs(title = "Distribution of missing values per variable",
+       x = "% of missing values (per metabolite)",
+       y = "Number of variables") +
+  theme_minimal()
+
+#per individual 
+na_ind_pct <- rowMeans(is.na(data[, vars_met])) * 100
+df_na_ind <- data.frame(pct_na = na_ind_pct)
+
+plot_df_na_ind <- ggplot(df_na_ind, aes(x = pct_na)) +
+  geom_histogram(bins = 30, fill = "orange", color = "white") +
+  labs(title = "Distribution of missing values per individual",
+       x = "% of missing values (per individual)",
+       y = "Number of individuals") +
+  theme_minimal()
+
+grid.arrange(plot_df_na_var, plot_df_na_ind, ncol = 2)
+
+```
+
+**Most metabolites have fewer than 5% missing values**. The distribution
+is heavily right-skewed, with a long tail reaching \~13%. This suggests
+that no variable has enough missing data to justify its removal.
+
+**The per-individual missingness is narrowly concentrated between 2% and
+6%**, meaning no patient is disproportionately affected, and no
+individuals should be removed. The fact that every individual has some
+missing values is consistent with the expected behavior of omics
+instruments.
+
+Overall, **only 3.5% of entries are missing**, meaning the vast majority
+of measurements are present. It seems that the missing values are spread
+randomly across the whole grid, with no obvious clusters. This suggests
+that no single individual is systematically missing most of the data.
+Additionally, the missing values do not seem to follow the disease
+group.
+
+Given the low percentage of missing values per variable and individual,
+we opt for **imputation with the median**. A more sophisticated
+alternative would be **MICE**, but it would add considerable
+computational cost without guaranteeing substantial improvements.
+
+To avoid *data leakage* we will perform the imputation after the
+train/test split. Indeed, we impute both sets with the train set median,
+because by not doing so we would leak information in the test set and
+therefore would not be completely "unseen".
+
+```{r}
+# Pre-processing
+data$disease_status <- factor(data$disease_status,
+                               levels = c("control","case"))
+
+data_model <- data %>% select(-sample_id)
+```
+
+### Metabolite distribution
+
+We now take a closer look at the distribution of the metabolite
+concentrations. The $250$ metabolites show very similar scales: means
+range from $0.70$ to $0.75$ and standard deviations from roughly $0.23$
+to $0.28$.
+
+**Similar scales between variables suggest that the data are already
+normalized** by concentration relative to the instrument level used.
+**Even so, we will apply** $z$**-standardization** inside the neural
+network pipeline to prevent any residual scale differences from
+distorting gradient-based optimization. Tree-based models are
+scale-invariant and do not require this step.
+
+```{r}
+# Descriptive analysis
+summary(data_model[,1:10])
+```
+
+```{r}
+# Visualization 
+vars_hist = c(3, 20, 60, 100, 110, 250)
+par(mfrow = c(2, floor(length(vars_hist)/2)))
+for (v in vars_hist) {
+  hist(data_model[,v], main = colnames(data_model)[v], xlab = "Relative concentration", breaks = 30)}
+```
+
+### Extreme values 
+
+Let's now take a look to the extreme values of a sample of the
+metabolites (`M001, M050, M100, M150, M200, M250`).
+
+```{r}
+# Extreme values for a sample of metabolites
+boxplot(data_model[, c("M001", "M050", "M100", "M150", "M200", "M250")],
+        main = "Extreme values for some metabolites",
+        ylab = "Relative concentration",
+        col = "lightblue")
+```
+
+We observe some extreme values in the tails, which is expected in omics
+data. Tree-based models split on thresholds and are robust to outliers,
+and the neural network uses standardized inputs, so we keep all
+observations.
+
+We now **verify if there are near-zero variance predictors**. These
+variables can be problematic since they unnecessarily increase the
+dimensionality of the data whole carrying no information. They can cause
+numerical instability and increase the overall computational cost.
+
+```{r}
+# Near-zero variance predictors
+nzv <- nearZeroVar(data_model[, vars_met], saveMetrics = TRUE)
+cat("Number of near-zero variance predictors:", sum(nzv$nzv), "\n")
+```
+No metabolite shows near-zero variance, so no predictor is removed for
+this reason.
+
+### Correlation matrix
+
+Proceeding, **we create a correlation matrix to understand the
+relationships between variables**. Most of the matrix is pale blue,
+indicating most variables are only weakly related. Nonetheless, we can
+see **block correlation structures**. This suggests that some groups of
+metabolites may belong to the same metabolic pathway. This has direct
+consequences for model behavior, thus being:
+
+-   A single decision tree will tend to select one "representative" from
+    each correlated block and ignore the rest, even if the others carry
+    equal biological signal.
+-   Random Forest handles this better because each tree sees a random
+    subset of variables, distributing importance across the block.
+-   For the neural network, collinearity does not affect convergence but
+    makes individual weight magnitudes difficult to interpret. Therefore
+    some regularization may be useful.
+
+```{r}
+# Correlation Matrix
+mat_corr <- cor(data_model[, -1], use = "pairwise.complete.obs")
+
+pheatmap(mat_corr,
+         color = colorRampPalette(c("darkblue","white","darkred"))(100),
+         fontsize_row = 6,
+         fontsize_col = 6,
+         cluster_rows = FALSE,
+         cluster_cols = FALSE)
+
+
+```
+
+### PCA
+
+We apply Principal Component Analysis (**PCA**) as a dimensionality
+reduction tool to visualize the overall structure of the data in two
+dimensions.
+
+There is **no clear separation** between cases and controls in the first
+two principal components, we can see how the two groups largely overlap.
+This confirms that the discriminative signal is weak and distributed
+across many metabolites simultaneously, rather than concentrated in a
+few directions.
+
+It motivates the use of classifiers that can aggregate weak signals from
+many variables, which is exactly what ensemble methods and neural
+networks are designed to do.
+
+```{r}
+# PCA 
+
+# Median imputation for visualization only
+mat_eda <- data_model[, -1]
+for (v in names(mat_eda)) {
+  mat_eda[[v]][is.na(mat_eda[[v]])] <- median(mat_eda[[v]], na.rm = TRUE)
+}
+
+mat_pca <- scale(mat_eda)
+pca_res <- prcomp(mat_pca)
+
+df_pca <- data.frame(
+  PC1 = pca_res$x[,1],
+  PC2 = pca_res$x[,2],
+  group = data_model$disease_status
+)
+# Visualisation 
+ggplot(df_pca, aes(PC1, PC2, color = group)) +
+  geom_point(alpha = 0.7) +
+  scale_color_manual(values = colours) +
+  theme_minimal()
+```
+
+## Splitting and NA imputation
+
+After completing the exploratory data analysis, we split the data into
+training and testing sets to prepare for model building. After
+splitting, we impute the NAs of both sets with the train median to avoid
+data leakage. We also configure cross-validation for later use.
+
+```{r}
+set.seed(seed)
+
+# Get indices for each class
+idx_control <- which(data_model$disease_status == "control")
+idx_case    <- which(data_model$disease_status == "case")
+
+# Sample 75% from each group
+train_control <- sample(idx_control, size = 0.75 * length(idx_control))
+train_case    <- sample(idx_case,    size = 0.75 * length(idx_case))
+
+# Combine indices
+idx_train <- c(train_control, train_case)
+
+train <- data_model[idx_train, ]
+test  <- data_model[-idx_train, ]
+
+# NAs imputation
+# medians are computed on the training set only and applied to both sets
+for(v in vars_met){
+  med_train <- median(train[[v]], na.rm = TRUE)
+  train[[v]][is.na(train[[v]])] <- med_train
+  test[[v]][is.na(test[[v]])]   <- med_train
+}
+
+cat("Train set dimension:", dim(train), "\n")
+cat("Test set dimension:", dim(test), "\n")
+cat("NAs after imputation (train):", sum(is.na(train)), "\n")
+cat("NAs after imputation (test):",  sum(is.na(test)),  "\n")
+
+# Set CV
+ctrl_cv <- trainControl(
+  method          = "repeatedcv",
+  number          = 5,
+  repeats         = 3,
+  classProbs      = TRUE,
+  summaryFunction = twoClassSummary,
+  savePredictions = "final"
+)
+
+```
+
+As confirmed by the output above, **the dataset has been successfully
+partitioned into training and test sets, and all missing values have
+been correctly imputed**.
+
+At this stage, **we deliberately avoid applying any general feature
+scaling**. Tree-based methods that will be evaluated next are
+scale-insensitive. Indeed, their splitting criteria rely on the ordering
+of feature values, making them invariant to changes in scale. Therefore,
+**feature standardization will be applied only within the data
+pre-processing for the Neural Network**. For that specific method,
+scaling is required to ensure a stable convergence of the gradient-based
+optimization algorithm, avoiding the "vanishing gradients" phenomenon.
+
+Having completed the data preparation phase, we can now move to the
+classification task.
+
+# Decision tree
+
+A classification tree recursively partitions the feature space into
+axis-aligned rectangular regions. At each internal node the algorithm
+selects the variable $X_j$ and threshold $t$ that maximize the reduction
+in **Gini impurity**:
+
+$$\text{Gini}(p) = 1 - \sum_{k=1}^{K} p_k^2$$
+
+where $p_k$ is the proportion of class $k$ observations in a node. The
+split criterion is:
+
+$$\Delta \text{Gini} = \text{Gini}(\text{parent}) -
+  \frac{n_L}{n} \, \text{Gini}(\text{left}) -
+  \frac{n_R}{n} \, \text{Gini}(\text{right})$$
+
+The tree keeps growing until a stopping criterion is met (minimum node
+size, maximum depth, or $\Delta\text{Gini} < \varepsilon$). The
+**cost-complexity parameter** $\alpha$ (called `cp` in `rpart`)
+penalizes tree size during pruning:
+
+$$R_\alpha(T) = R(T) + \alpha \lvert T \rvert$$
+
+where $R(T)$ is the training misclassification rate and $\lvert T
+\rvert$ is the number of leaves. Cross-validation selects the $\alpha$
+that minimizes the expected generalization error. A larger $\alpha$
+produces a smaller, more interpretable tree at the cost of higher bias.
+
+## Fully grown tree
+
+We first grow a very deep tree to understand the raw structure of the
+data before applying any pruning.
+
+```{r}
+
+set.seed(seed)
+
+time_tree <- system.time({
+  model_tree <- rpart(
+    disease_status ~ ., data = train,
+    method = "class",
+    control = rpart.control(cp = 1e-5) #set small cp
+  )
+})
+
+rpart.plot(model_tree)
+```
+
+The fully grown tree is **very deep and difficult to interpret**.
+Indeed, it keeps splitting until the nodes are almost pure and several
+leaves contain only a small percentage of the training observations.
+
+This means that the tree is fitting the noise of the training data
+rather than a the signal and is a clear **example of overfitting**. This
+tree would have a very low training error but would not generalize well
+to new observations.
+
+## Cost-complexity pruning
+
+We now select the optimum $cp$ to prune the tree. The cost-complexity
+pruning plot shows the cross-validated error ($\pm 1$ SE) as a function
+of $\alpha$. The standard rule is to choose the simplest tree (largest
+$\alpha$) whose CV error lies within one standard error of the minimum:
+the **1-SE rule**.
+
+**Applying this rule, we select** $cp = 0.12$ **as the optimal value**:
+it gives the simplest tree that performs as well as any more complex
+alternative. A tree with 3–4 splits is also much easier to interpret
+than one with 10 or 11.
+
+```{r}
+plotcp(model_tree)
+```
+Thus, we prune the tree accordingly.
+
+```{r}
+cp_table <- model_tree$cptable
+best_cp  <- cp_table[which.min(cp_table[, "xerror"]), "CP"]
+
+pruned_tree <- prune(model_tree, cp = best_cp)
+
+rpart.plot(pruned_tree, extra = 104, fallen.leaves = TRUE, cex = 0.75,
+           main = "Pruned decision tree")
+
+pred_tree <-predict(pruned_tree, newdata = test, type = "class" )
+```
+
+After pruning, the tree keeps only two variables, `M012` and `M035`, and
+three terminal nodes. The rules are simple to read: when `M012` is high
+$(>= 0.96)$, the model predicts case with high probability $(0.92)$.
+When `M012` is low, the decision depends on `M035`: a low value leads to
+control, while a high value leads to case. Each node shows the predicted
+class, the class probabilities, and the percentage of training
+observations it contains.
+
+**This small tree is much more easier to interpret than the full one**,
+and it suggests that most of the **signal is concentrated in just two
+metabolites**.
+
+## Performance comparison
+
+We can now compare the performance of the full tree versus the pruned
+one and verify the overfitting speculation we made previously. To do so,
+**we compare the training and test accuracy of the full tree and the
+pruned tree.**
+
+```{r}
+# Overfitting check
+pred_full_train   <- predict(model_tree,  newdata = train, type = "class")
+pred_full_test    <- predict(model_tree,  newdata = test,  type = "class")
+pred_pruned_train <- predict(pruned_tree, newdata = train, type = "class")
+pred_pruned_test  <- predict(pruned_tree, newdata = test,  type = "class")
+
+acc_full_train   <- mean(train$disease_status == pred_full_train)
+acc_full_test    <- mean(test$disease_status  == pred_full_test)
+acc_pruned_train <- mean(train$disease_status == pred_pruned_train)
+acc_pruned_test  <- mean(test$disease_status  == pred_pruned_test)
+
+cat("Full Tree Accuracy -> Train:", round(acc_full_train, 3),
+    " Test:", round(acc_full_test, 3), "\n")
+cat("Pruned Tree Accuracy -> Train:", round(acc_pruned_train, 3),
+    " Test:", round(acc_pruned_test, 3), "\n")
+```
+
+The full tree reaches $0.917$ on the training set but only $0.772$ on
+the test set. This large gap is a typical **sign of overfitting**,
+because the extra complexity fits the noise of the training data. **The
+pruned tree has a much smaller train–test gap and reaches almost the
+same test accuracy as the full tree**. This shows that the complexity
+removed by pruning did not carry real predictive signal, so we keep the
+simpler and more interpretable pruned tree.
+
+Let's analyze the pruned tree performance on the test set and display
+the the confusion matrix:
+
+```{r}
+# Real classes from the test set
+actual_tree <- test$disease_status
+
+# Make sure both have the same factor levels
+pred_tree <- factor(pred_tree, levels = c("control", "case"))
+actual_tree <- factor(actual_tree, levels = c("control", "case"))
+
+# Confusion matrix
+confusionMatrix(pred_tree, actual_tree, positive = "case")
+```
+
+On the independent test set the pruned tree reaches an accuracy of
+$0.763$, clearly above the **No Information Rate** of $0.518$, so it
+performs much better than always predicting the majority class. The two
+classes are not predicted equally well: specificity is high $(0.881)$,
+so most controls are correctly identified, but sensitivity is lower
+$(0.636)$, meaning the tree misses about one third of the real cases (20
+out of 55). Precision (Pos Pred Value) is high $(0.833)$, so when the
+tree predicts case it is usually right, but it is too conservative in
+detecting cases. In a clinical screening setting this low sensitivity
+would be an important limitation, since missing diseased individuals is
+costly.
+
+We also list the **top 10 most important variables according to this
+classifier method**.
+
+```{r}
+# Top 10 most important vars according to the pruned tree
+vi_tree <- sort(pruned_tree$variable.importance, decreasing = TRUE)[1:10]
+# Table
+data.frame(
+  Variable = names(vi_tree),
+  Importance = round(vi_tree, 1)
+) %>%
+  kable(align = "c", caption = "Top 10 variables — Pruned tree", row.names = FALSE)
+
+```
+
+The importance table is led by `M012` $(41.2)$ and `M035` $(25.7)$,
+which are exactly the two variables used in the splits of the pruned
+tree. The other variables (`M009, M013, M004`, etc.) do not appear in
+the tree, but still receive importance because `rpart` also counts
+surrogate splits.
+
+# Ensemble classifier
+
+The second type classifiers we will develop are called ensemble
+classifiers. Ensemble methods combine the predictions of multiple base
+learners to reduce the overall prediction error.
+
+A single deep tree has **low bias** (it can fit any training pattern)
+but **high variance** (it changes dramatically with the training
+sample). The two additional classifiers we will develop, respond to two
+different ensemble strategies aimed to exploit this:
+
+-   **Bagging (Bootstrap Aggregating)** trains $B$ trees on independent
+    bootstrap samples and averages their predictions. Because the trees
+    are roughly identically distributed and averaging reduces variance
+    by a factor proportional to $1/B$ (corrected for correlation between
+    trees), bagging primarily **reduces variance** without increasing
+    bias much.
+
+-   **Boosting** trains trees sequentially, each one fitting the
+    residuals of the previous ensemble. The cumulative model is:
+    $$F_m(\mathbf{x}) = F_{m-1}(\mathbf{x}) + \eta \, h_m(\mathbf{x})$$
+    where $h_m$ is the $m$-th tree and $\eta$ is the learning rate.
+    Boosting primarily **reduces bias** by forcing the model to focus on
+    hard-to-classify observations.
+
+## Random Forest
+
+Random Forest (RF) extends bagging by adding **feature randomization**.
+At each node, only a random subset of $m_{\text{try}}$ features (out of
+$p$) are considered as split candidates. This de-correlates the trees,
+making the variance reduction from averaging more effective.
+
+Instead of fixing `mtry` by hand, we tune it using the out-of-bag error,
+which is the natural validation estimate of a Random Forest. **We try
+several values on a grid and keep the one with the lowest OOB error**.
+
+```{r}
+set.seed(seed)
+
+# Tune mtry using the OOB error
+mtry_grid <- seq(from = 1, to = 250, by = 25)
+oob_error <- numeric(length(mtry_grid))
+
+for (i in seq_along(mtry_grid)) {
+  rf_i <- randomForest(
+    disease_status ~ ., data = train,
+    mtry  = mtry_grid[i],
+    ntree = 500
+  )
+  # OOB error after the last tree
+  oob_error[i] <- rf_i$err.rate[nrow(rf_i$err.rate), "OOB"]
+}
+
+# Best mtry
+best_mtry <- mtry_grid[which(oob_error == min(oob_error))[1]]
+
+cat("OOB error by mtry:\n")
+print(data.frame(mtry = mtry_grid, OOB_error = round(oob_error, 4)))
+cat("Selected mtry:", best_mtry, "\n")
+```
+
+The `mtry` that achieves the lowest OBB error is $151$, well above the
+usual $\sqrt(p)$ default for classification. Nevertheless, the **OOB
+error is fairly stable across the grid, so the exact value is not
+critical**.
+
+We fit the final Random Forest with the selected `mtry` and 500 trees,
+and we measure the training time to compare the computational cost with
+the other models.
+
+```{r}
+set.seed(seed)
+
+# Final Random Forest
+time_rf <- system.time({
+  model_rforest <- randomForest(
+    disease_status ~ ., data = train,
+    mtry       = best_mtry,
+    ntree      = 500,
+    importance = TRUE
+  )
+})
+
+print(model_rforest)
+cat("\nTraining time (seconds):", round(time_rf["elapsed"], 2), "\n")
+
+pred_rforest <- predict(model_rforest, newdata = test)
+```
+
+The forest shows an OOB error rate of 19.05%. The confusion matrix shows
+that controls are classified slightly better than cases (class errors of
+0.14 and 0.25). Training took around 1.94 seconds, so with this dataset
+this method is computationally cheap. We can now evaluate the Random
+Forest on the independent test set.
+
+```{r}
+confusionMatrix(pred_rforest, test$disease_status, positive = "case")
+```
+
+The Random Forest reaches an accuracy of 0.816, clearly above the No
+Information Rate, and higher than the previous pruned tree (0.763).
+Sensitivity has improved from 0.636 to 0.764 while specificity stays
+high. This is what we expected: by averaging many de-correlated trees,
+the forest reduces the variance of a single tree and exploits the weak
+signal that is spread across many metabolites, and therefore detecting
+more cases without losing controls.
+
+We list the 10 most important variables, based on the mean decrease in
+Gini index.
+
+```{r}
+vi_rf <- sort(model_rforest$importance[, "MeanDecreaseGini"], decreasing = TRUE)[1:10]
+
+data.frame(
+  Variable = names(vi_rf),
+  Importance = round(vi_rf, 1)
+) %>%
+  kable(align = "c", caption = "Top 10 variables — Random Forest", row.names = FALSE)
+```
+
+`M012` $(31.9)$ and `M035` $(22.2)$ dominate, the same two variables
+used by the pruned tree, which confirms they carry the strongest signal.
+We observe that after them the importance drops heavily.
+
+## Gradient boosting
+
+`XGBoost` implements **gradient boosted trees** with additional
+regularization terms. At iteration $m$, a new tree $h_m$ is fitted by
+minimizing a second-order Taylor expansion of the loss:
+
+$$\mathcal{L}^{(m)} \approx \sum_{i=1}^{n} \left[
+  g_i \, h_m(\mathbf{x}_i) + \frac{1}{2} \, q_i \, h_m^2(\mathbf{x}_i)
+\right] + \Omega(h_m)$$
+
+where $g_i = \partial_{\hat{y}} \ell(y_i, \hat{y})$ and
+$q_i = \partial^2_{\hat{y}} \ell(y_i, \hat{y})$ are the first and second
+derivatives of the loss with respect to the current prediction, and
+$\Omega(h_m) = \gamma T + \frac{1}{2} \lambda \sum_j w_j^2$ penalizes
+the number of leaves $T$ and the magnitude of leaf weights $w_j$. This
+explicit regularization distinguishes `XGBoost` from classic gradient
+boosting and is what makes it competitive on small-to-medium datasets.
+
+The learning rate $\eta$ (called `eta`) shrinks each tree's contribution
+and is one of the most important hyperparameters. Smaller values require
+more rounds but typically generalize better. `max_depth` controls the
+complexity of individual trees; values of 3–6 are standard for boosting
+(shallow trees act as "weak learners" that together form a strong
+ensemble). `subsample` and `colsample_bytree` add stochasticity
+analogous to RF, which reduces variance and often improves
+generalization (these were left at their default value of 1, since we implemented early stopping
+that already controls overfitting on this small dataset).
+
+To implement this algorithm we will use the library `XGBoost`. This
+library uses its own data structure (xgb.DMatrix), so we convert the
+training and test sets into matrices, with the label coded as 1 for case
+and 0 for control.
+
+```{r}
+# Train matrix
+dtrain <- xgb.DMatrix(
+  data  = as.matrix(train[, vars_met]),
+  label = as.integer(train$disease_status == "case")
+)
+
+# Test matrix
+dtest <- xgb.DMatrix(
+  data  = as.matrix(test[, vars_met]),
+  label = as.integer(test$disease_status == "case")
+)
+```
+
+We keep $\eta = 0.1$ and `max_depth` $= 3$ and let Cross-Validation
+choose the number of boosting rounds. **With 5-fold CV and early
+stopping, training stops when the validation logloss stops improving to
+avoid overfitting**.
+
+```{r}
+# Hyperparameters
+params <- list(
+  max_depth = 3,
+  eta = 0.1,
+  objective = "binary:logistic",
+  eval_metric = "logloss"
+)
+
+set.seed(seed)
+
+xgb_cv <- xgb.cv(
+  data = dtrain,
+  params = params,
+  nrounds = 500,
+  nfold = 5,
+  early_stopping_rounds = 20,
+  verbose = 0
+)
+
+# Best number of rounds
+eval_log <- xgb_cv$evaluation_log
+best_nrounds <- eval_log$iter[which(eval_log$test_logloss_mean == min(eval_log$test_logloss_mean))[1]]
+cat("Best nrounds (by CV):", best_nrounds, "\n")
+```
+
+Cross-validation selects **35 rounds**. After about 35 trees the
+validation logloss stops improving, and adding more trees would fit the
+training noise. **Early stopping therefore works as a regularization on
+the number of trees.**
+
+We now train the final model on the full training set and we measure the
+training time.
+
+```{r}
+# Final model trained
+time_xgb <- system.time({
+  xgb_model <- xgb.train(
+    data = dtrain,
+    params = params,
+    nrounds = best_nrounds,
+    verbose = 0
+  )
+})
+
+cat("Training time (seconds):", round(time_xgb["elapsed"], 2), "\n")
+```
+
+Because `XGBoost`
+reaches a good fit with just 35 trees, it is computationally **cheaper
+than the Random Forest**.
+
+We proceed evaluating the **gradient boosting model** on the independent
+test set, using the 0.5 threshold and "case" as the positive class.
+
+```{r}
+# Confusion Matrix
+xgb_prob <- predict(xgb_model, newdata = dtest)
+
+pred_boost <- factor(
+  ifelse(xgb_prob > 0.5, "case", "control"),
+  levels = c("control", "case")
+)
+
+confusionMatrix(pred_boost, test$disease_status, positive = "case")
+```
+
+`XGBoost` reaches an accuracy of $0.816$, the same as the Random Forest
+and above the pruned tree. Sensitivity for cases is $0.745$ and
+specificity is $0.881$, so the errors are well balanced.
+
+The precision is the highest of all tree-based models $(0.854)$: when it
+predicts case, it is correct about 85% of the time. **Gradient boosting
+matches the Random Forest performance, but reaches this result with far
+fewer and shallower trees.**
+
+## Comment on ensemble methods
+
+**Both ensemble methods clearly improve over the single decision tree**.
+The pruned tree reaches an accuracy of $0.763$ on the test set, while
+Random Forest and XGBoost both reach an accuracy of $0.816$. Another
+important difference is the balance of the errors: **the simple tree
+systematically classifies cases as controls, while both ensembles
+methods detect many more cases without losing specificity**.
+
+Indeed, **the single tree is a high-variance model**: it relied on only
+two splits and produced coarse predictions. Random Forest address this
+high variance directly: by averaging many de-correlated trees, it
+stabilizes the predictions and combines the weak signal spread across
+many predictors. XGBoost instead reduces the bias by fitting shallow
+trees sequentially on the residuals of the previous ones.
+
+Interestingly, even if the two methods follow different strategies,
+reached almost the same performance. The fact that the two approaches
+converge to the same accuracy suggests that we are close to the limit of
+the predictive signal in this dataset.
+
+# Neural network
+
+A neural network is a model inspired by how the brain works. It is
+organized in layers of neurons: an input layer (one neuron per
+metabolite), one or more hidden layers where the actual learning
+happens, and an output layer that produces the final prediction.
+
+In our case we use a shallow neural network, meaning there is only one
+hidden layer. Each neuron in that layer receives all 250 metabolite
+values as input, combines them with a set of learned weights, applies a
+non-linear transformation, and passes the result forward to the output
+neuron, which converts everything into a probability of being a "case".
+
+A **shallow neural network** (one hidden layer) is a function of the
+form:
+
+$$\hat{y} = \sigma_{\text{out}}\!\left(
+  \mathbf{w}_2^\top \, \sigma_h\!\left( \mathbf{W}_1 \mathbf{x} + \mathbf{b}_1 \right)
+  + b_2 \right)$$
+
+where $\mathbf{W}_1 \in \mathbb{R}^{H \times p}$ and $\mathbf{b}_1 \in
+\mathbb{R}^H$ are the weights and biases of the hidden layer ($H$
+neurons), $\sigma_h$ is the hidden activation function (logistic sigmoid
+here), and $\sigma_{\text{out}}$ is the output activation (also sigmoid
+for binary classification, giving a probability).
+
+The model is trained by minimizing the **binary cross-entropy loss**:
+
+$$\mathcal{L} = -\frac{1}{n} \sum_{i=1}^{n} \left[
+  y_i \log \hat{y}_i + (1 - y_i) \log(1 - \hat{y}_i)
+\right]$$
+
+via the BFGS quasi-Newton optimizer (used by `nnet`).
+
+Without penalization, a network with hundreds of weights will memorize
+the training data. The `decay` parameter adds an L2 penalty on the
+weights to the loss:
+
+$$\mathcal{L}_{\text{reg}} = \mathcal{L} + \frac{\lambda}{2}
+  \sum_{j} w_j^2$$
+
+```{r}
+# Set CV
+ctrl_cv <- trainControl(
+  method          = "repeatedcv",
+  number          = 5,
+  repeats         = 3,
+  classProbs      = TRUE,
+  summaryFunction = twoClassSummary,
+  savePredictions = "final"
+)
+
+train_nn <- train
+test_nn  <- test
+
+train_nn$disease_status <- factor(train_nn$disease_status,
+                                  levels = c("case", "control"))
+
+test_nn$disease_status <- factor(test_nn$disease_status,
+                                 levels = c("case", "control"))
+
+grid_nn <- expand.grid(
+  size  = c(2,4,8),
+  decay = c(0.01,0.001,0.1) # L2 regularization lambda's
+)
+
+set.seed(seed)
+
+
+model_nn <- train(
+    disease_status ~ .,
+    data = train_nn,
+    method = "nnet",
+    trControl = ctrl_cv,
+    metric = "ROC",
+    preProcess = c("center", "scale"), # Normalization
+    tuneGrid = grid_nn,
+    maxit = 50,
+    MaxNWts = 10000,
+    trace = FALSE
+)
+
+```
+
+The Cross-Validation results show that **the best neural network
+configuration is the simplest one**: two hidden units and a very small
+weight decay value. This is an important result because **increasing the
+number of hidden neurons did not improve the ROC**. In fact, larger
+networks performed worse, which suggests that the signal in the data is
+not strong enough to justify a more complex architecture. Given that the
+dataset has $250$ predictors and only $336$ observations in the training
+set, **a larger neural network would have a higher risk of
+overfitting.**
+
+**The selected model therefore represents a compromise between
+flexibility and regularization.** It is still able to model non-linear
+relationships between metabolites, but its reduced hidden layer limits
+the number of parameters and helps improve generalization.
+
+**For the neural network, Cross-Validation was used only to select the
+optimal hyperparameters**. After selecting the best combination of
+hidden units and weight decay, the final neural network was retrained on
+the full training set, and this final fitting time was used in the
+computational comparison.
+
+This makes the timing comparable with Random Forest and XGBoost, where
+the reported times also correspond to the final model fitting step.
+
+Other hyperparameters like dropout, learning rate and batch size do not exist in our model since are parameters of deep
+neural netweoks trained with stochastic gradient descent. The `nnet` package trains a single hidden layer with the full-batch BFGS optimizer, 
+so there is no mini-batch (no batch size) and no learning rate to set, and dropout is not available.
+
+```{r}
+# Final neural network
+
+best_tune <- model_nn$bestTune
+best_tune
+
+ctrl_final <- trainControl(
+  method = "none",
+  classProbs = TRUE
+)
+
+set.seed(seed)
+
+time_nn <- system.time({
+  model_nn_final <- train(
+    disease_status ~ .,
+    data = train_nn,
+    method = "nnet",
+    trControl = ctrl_final,
+    preProcess = c("center", "scale"),
+    tuneGrid = best_tune,
+    maxit = 50,
+    MaxNWts = 10000,
+    trace = FALSE
+  )
+})
+
+cat("\nFinal NN training time (seconds):",
+    round(time_nn["elapsed"], 2), "\n")
+```
+
+```{r}
+# Predictions on the independent test set
+
+prob_nn <- predict(model_nn_final,
+                   newdata = test_nn,
+                   type = "prob")[, "case"]
+
+pred_nn <- predict(model_nn_final,
+                   newdata = test_nn)
+
+# Convert predictions back to the common order used in the rest of the report
+actual_nn <- factor(test$disease_status,
+                    levels = c("control", "case"))
+
+pred_nn <- factor(as.character(pred_nn),
+                  levels = c("control", "case"))
+
+# Confusion matrix
+confusionMatrix(pred_nn, actual_nn, positive = "case")
+
+# ROC and AUC
+roc_nn <- roc(actual_nn, prob_nn,
+              levels = c("control", "case"),
+              quiet = TRUE)
+
+auc(roc_nn)
+
+plot(roc_nn,
+     main = "ROC curve — Shallow neural network",
+     col = "red",
+     lwd = 2)
+```
+
+**The AUC indicates that the model has a good ability to rank `cases`
+above `controls`**, even though its classification accuracy at the
+default threshold is not the best among all classifiers. The sensitivity
+and specificity are relatively balanced, both around $0.75$, meaning
+that **the model does not strongly favor either class when using the
+default decision rule**. Let's how can we improve accuracy by selecting
+a better threshold.
+
+```{r}
+# Threshold selection using cross-validation predictions
+
+# Extract the best tuning parameters selected by caret
+best_tune <- model_nn_final$bestTune
+best_tune
+
+# Keep only the cross-validation predictions corresponding to the best model
+cv_pred_nn <- model_nn$pred %>%
+  filter(size == best_tune$size,
+         decay == best_tune$decay)
+
+# ROC curve using cross-validation predictions
+roc_cv_nn <- roc(
+  response = cv_pred_nn$obs,
+  predictor = cv_pred_nn$case,
+  levels = c("control", "case"),
+  direction = "<",
+  quiet = TRUE
+)
+
+# Optimal threshold according to Youden's index
+best_threshold <- coords(
+  roc_cv_nn,
+  x = "best",
+  best.method = "youden",
+  ret = "threshold"
+)
+
+best_threshold <- as.numeric(best_threshold)
+best_threshold
+```
+
+```{r}
+# Predictions on the independent test set using adjusted threshold
+
+prob_nn <- predict(model_nn_final,
+                   newdata = test_nn,
+                   type = "prob")[, "case"]
+
+actual_nn <- factor(test$disease_status,
+                    levels = c("control", "case"))
+
+pred_nn_adjusted <- factor(
+  ifelse(prob_nn >= best_threshold, "case", "control"),
+  levels = c("control", "case")
+)
+
+# Confusion matrix with adjusted threshold
+confusionMatrix(pred_nn_adjusted, actual_nn, positive = "case")
+```
+
+**Using the threshold selected from the Cross-Validation predictions,
+the neural network becomes more sensitive to the `case` class.**
+
+```{r}
+# Variable importance for the neural network
+
+vi_nn <- varImp(model_nn_final)
+
+plot(vi_nn,
+     top = 20,
+     main = "Top 20 variables — Shallow neural network")
+```
+
+**Compared with tree-based models, the interpretation of neural network
+importance must be more cautious.** Neural networks combine variables
+through hidden units and non-linear transformations, so variable
+importance does not directly represent a simple threshold or rule.
+Instead, it indicates which predictors contributed most to the model
+predictions after considering interactions and non-linear effects.
+
+# Comparison between classifiers
+
+```{r}
+actual_test <- factor(test$disease_status,
+                      levels = c("control", "case"))
+```
+
+```{r}
+# Decision tree: class predictions and probabilities
+
+pred_tree_test <- predict(pruned_tree,
+                          newdata = test,
+                          type = "class")
+
+prob_tree_test <- predict(pruned_tree,
+                          newdata = test,
+                          type = "prob")[, "case"]
+
+pred_tree_test <- factor(pred_tree_test,
+                         levels = c("control", "case"))
+```
+
+```{r}
+# Random forest: class predictions and probabilities
+
+pred_rf_test <- predict(model_rforest,
+                        newdata = test,
+                        type = "class")
+
+prob_rf_test <- predict(model_rforest,
+                        newdata = test,
+                        type = "prob")[, "case"]
+
+pred_rf_test <- factor(pred_rf_test,
+                       levels = c("control", "case"))
+```
+
+```{r}
+# Gradient boosting: class predictions and probabilities
+
+dtest <- xgb.DMatrix(
+  data  = as.matrix(test[, vars_met]),
+  label = as.integer(test$disease_status == "case")
+)
+
+prob_xgb_test <- predict(xgb_model,
+                         newdata = dtest)
+
+pred_xgb_test <- factor(
+  ifelse(prob_xgb_test > 0.5, "case", "control"),
+  levels = c("control", "case")
+)
+```
+
+```{r}
+# Shallow neural network: class predictions and probabilities
+
+prob_nn_test <- predict(model_nn_final,
+                        newdata = test_nn,
+                        type = "prob")[, "case"]
+
+# Use best threshold if exists
+
+if (exists("best_threshold")) {
+  
+  pred_nn_test <- factor(
+    ifelse(prob_nn_test >= best_threshold, "case", "control"),
+    levels = c("control", "case")
+  )
+  
+  nn_model_name <- paste0("Shallow neural network, threshold = ",
+                          round(best_threshold, 3))
+  
+} else {
+  
+  pred_nn_test <- factor(
+    ifelse(prob_nn_test >= 0.5, "case", "control"),
+    levels = c("control", "case")
+  )
+  
+  nn_model_name <- "Shallow neural network, threshold = 0.5"
+}
+```
+
+```{r}
+# Function to evaluate each classifier
+
+evaluate_classifier <- function(model_name, actual, predicted, prob_case) {
+  
+  cm <- confusionMatrix(predicted, actual, positive = "case")
+  
+  roc_obj <- roc(
+    response = actual,
+    predictor = prob_case,
+    levels = c("control", "case"),
+    quiet = TRUE
+  )
+  
+  accuracy <- as.numeric(cm$overall["Accuracy"])
+  kappa <- as.numeric(cm$overall["Kappa"])
+  sensitivity <- as.numeric(cm$byClass["Sensitivity"])
+  specificity <- as.numeric(cm$byClass["Specificity"])
+  precision <- as.numeric(cm$byClass["Pos Pred Value"])
+  balanced_accuracy <- as.numeric(cm$byClass["Balanced Accuracy"])
+  auc_value <- as.numeric(auc(roc_obj))
+  
+  f1 <- ifelse(
+    is.na(precision + sensitivity) | (precision + sensitivity == 0),
+    NA,
+    2 * precision * sensitivity / (precision + sensitivity)
+  )
+  
+  data.frame(
+    Model = model_name,
+    Accuracy = round(accuracy, 3),
+    Sensitivity = round(sensitivity, 3),
+    Specificity = round(specificity, 3),
+    Precision = round(precision, 3),
+    F1_score = round(f1, 3),
+    Balanced_Accuracy = round(balanced_accuracy, 3),
+    AUC = round(auc_value, 3),
+    Kappa = round(kappa, 3)
+  )
+}
+```
+
+```{r}
+# Final comparison table
+
+results_comparison <- bind_rows(
+  
+  evaluate_classifier(
+    model_name = "Decision tree",
+    actual = actual_test,
+    predicted = pred_tree_test,
+    prob_case = prob_tree_test
+  ),
+  
+  evaluate_classifier(
+    model_name = "Random forest",
+    actual = actual_test,
+    predicted = pred_rf_test,
+    prob_case = prob_rf_test
+  ),
+  
+  evaluate_classifier(
+    model_name = "Gradient boosting",
+    actual = actual_test,
+    predicted = pred_xgb_test,
+    prob_case = prob_xgb_test
+  ),
+  
+  evaluate_classifier(
+    model_name = nn_model_name,
+    actual = actual_test,
+    predicted = pred_nn_test,
+    prob_case = prob_nn_test
+  )
+)
+
+results_comparison %>%
+  arrange(desc(AUC)) %>%
+  rename(
+    `F1 score` = F1_score,
+    `Balanced accuracy` = Balanced_Accuracy
+  ) %>%
+  kable(
+    format = "latex",
+    booktabs = TRUE,
+    escape = TRUE,
+    align = "c",
+    caption = "Comparison of classifiers on the independent test set"
+  ) %>%
+  kable_styling(
+    latex_options = c("hold_position", "scale_down"),
+    full_width = FALSE,
+    font_size = 8
+  ) %>%
+  landscape()
+```
+
+**The final comparison shows that Gradient Boosting is the best overall
+classifier**. It achieves the **highest accuracy, balanced accuracy, AUC
+and Kappa, while also maintaining a good balance between sensitivity and
+specificity.** This indicates that **the model is not only accurate, but
+also robust in distinguishing both classes.**
+
+**Random Forest is the second-best model.** Its AUC is close to that of
+Gradient Boosting, showing strong discriminative ability, although its
+overall performance is slightly lower. The neural network performs well
+in terms of AUC and achieves the highest sensitivity after threshold
+adjustment, but this comes with a clear reduction in specificity.
+Finally, the pruned decision tree is the easiest model to interpret, but
+it has the weakest predictive performance, especially in terms of
+sensitivity.
+
+Overall**, the results show the expected trade-off between
+interpretability and predictive performance.** The decision tree
+provides simple rules based mainly on a few metabolites, but this
+simplicity limits its ability to capture the weak and distributed signal
+in the data. Ensemble methods, especially Gradient Boosting, better
+exploit the multivariate structure of the metabolomic profile. The
+neural network is flexible and useful when prioritizing detection of
+cases, but it is less interpretable and does not outperform the best
+tree-based ensemble.
+
+```{r}
+# Training time comparison
+
+time_comparison <- data.frame(
+  Model = c(
+    "Decision tree",
+    "Random forest",
+    "Gradient boosting",
+    "Shallow neural network"
+  ),
+  Training_time_seconds = c(
+    as.numeric(time_tree["elapsed"]),
+    as.numeric(time_rf["elapsed"]),
+    as.numeric(time_xgb["elapsed"]),
+    as.numeric(time_nn["elapsed"])
+  )
+)
+
+time_comparison %>%
+  mutate(
+    Training_time_seconds = round(Training_time_seconds, 2)
+  ) %>%
+  kable(
+    format = "latex",
+    booktabs = TRUE,
+    escape = TRUE,
+    align = "c",
+    caption = "Comparison of training times across classifiers"
+  ) %>%
+  kable_styling(
+    latex_options = c("hold_position"),
+    full_width = FALSE
+  )
+```
+
+In terms of **computational cost**, the **decision tree is the fastest
+classifier**, as it only requires fitting a single tree. The **Neural
+Network and Gradient Boosting also show very low final training times,
+both below one second**. **Random Forest is slower because it builds 500
+trees**, but its training time is still small in absolute terms.
+
+Therefore, all methods are computationally feasible for this dataset,
+although **Gradient Boosting offers the best balance between predictive
+performance and efficiency.**
+
+```{r}
+# Confusion matrices
+
+cm_tree <- confusionMatrix(pred_tree_test,
+                           actual_test,
+                           positive = "case")
+
+cm_rf <- confusionMatrix(pred_rf_test,
+                         actual_test,
+                         positive = "case")
+
+cm_xgb <- confusionMatrix(pred_xgb_test,
+                          actual_test,
+                          positive = "case")
+
+cm_nn <- confusionMatrix(pred_nn_test,
+                         actual_test,
+                         positive = "case")
+
+cm_tree
+cm_rf
+cm_xgb
+cm_nn
+```
+
+```{r}
+# ROC curves
+
+roc_tree <- roc(actual_test, prob_tree_test,
+                levels = c("control", "case"),
+                quiet = TRUE)
+
+roc_rf <- roc(actual_test, prob_rf_test,
+              levels = c("control", "case"),
+              quiet = TRUE)
+
+roc_xgb <- roc(actual_test, prob_xgb_test,
+               levels = c("control", "case"),
+               quiet = TRUE)
+
+roc_nn_final <- roc(actual_test, prob_nn_test,
+                    levels = c("control", "case"),
+                    quiet = TRUE)
+
+plot(roc_tree,
+     col = "grey40",
+     lwd = 2,
+     main = "ROC curves: classifier comparison")
+
+plot(roc_rf,
+     col = "black",
+     lwd = 2,
+     add = TRUE)
+
+plot(roc_xgb,
+     col = "blue",
+     lwd = 2,
+     add = TRUE)
+
+plot(roc_nn_final,
+     col = "red",
+     lwd = 2,
+     add = TRUE)
+
+legend("bottomright",
+       legend = c(
+         paste0("Decision tree, AUC = ", round(auc(roc_tree), 3)),
+         paste0("Random forest, AUC = ", round(auc(roc_rf), 3)),
+         paste0("Gradient boosting, AUC = ", round(auc(roc_xgb), 3)),
+         paste0("Shallow neural network, AUC = ", round(auc(roc_nn_final), 3))
+       ),
+       col = c("grey40", "black", "blue", "red"),
+       lwd = 2,
+       cex = 0.8)
+```
+
+```{r}
+# Barplot of main metrics
+
+results_long <- results_comparison %>%
+  select(Model, Accuracy, Sensitivity, Specificity, F1_score, AUC) %>%
+  pivot_longer(cols = -Model,
+               names_to = "Metric",
+               values_to = "Value")
+
+ggplot(results_long,
+       aes(x = Model, y = Value, fill = Metric)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  coord_cartesian(ylim = c(0, 1)) +
+  labs(title = "Performance comparison between classifiers",
+       x = "Classifier",
+       y = "Metric value") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+```
+
+# Variable importance across models
+
+```{r}
+# XGBoost variable importance
+vi_xgb <- xgb.importance(
+  feature_names = vars_met,
+  model = xgb_model
+)
+
+top_tree <- names(vi_tree)
+top_rf <- names(vi_rf)
+top_xgb <- vi_xgb$Feature[1:10]
+
+top_nn <- varImp(model_nn_final)$importance %>%
+  as.data.frame() %>%
+  tibble::rownames_to_column("Variable") %>%
+  arrange(desc(Overall)) %>%
+  slice_head(n = 10) %>%
+  pull(Variable)
+
+importance_by_model <- bind_rows(
+  data.frame(Model = "Decision tree", Variable = top_tree),
+  data.frame(Model = "Random forest", Variable = top_rf),
+  data.frame(Model = "Gradient boosting", Variable = top_xgb),
+  data.frame(Model = "Neural network", Variable = top_nn)
+)
+
+importance_overlap <- importance_by_model %>%
+  group_by(Variable) %>%
+  summarise(
+    Number_of_models = n(),
+    Models = paste(Model, collapse = ", "),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(Number_of_models), Variable)
+
+importance_overlap %>%
+  filter(Number_of_models > 1) %>%
+  rename(
+    `Number of models` = Number_of_models
+  ) %>%
+  kable(
+    format = "latex",
+    booktabs = TRUE,
+    escape = TRUE,
+    align = "c",
+    caption = "Overlap of the most important variables across classifiers"
+  ) %>%
+  kable_styling(
+    latex_options = c("hold_position", "scale_down"),
+    full_width = FALSE,
+    font_size = 8
+  )
+```
+
+**The comparison of variable importance across models shows both
+agreement and model-specific differences.** The decision tree mainly
+depends on `M012` and `M035`, which define the main splits of the pruned
+tree. These variables also appear as important in Random Forest and in
+the neural network, suggesting that they contain a stable predictive
+signal across different modelling approaches.
+
+Random Forest shares several important variables with the decision tree,
+including `M012, M035, M009` and `M045`, but it distributes importance
+more smoothly across additional metabolites such as `M024`,
+`M023, M028, M016, M029` and `M031`. This is expected because Random
+Forest averages many trees and can use different variables from
+correlated groups.
+
+The neural network identifies a broader and partially different set of
+relevant metabolites, including variables such as
+`M230, M203, M200, M213` and `M171`. This suggests that the **Neural
+Network may be capturing more complex or non-linear combinations of
+metabolites that are not selected by a single tree**. However, because
+Neural Networks are less transparent, these variables should be
+interpreted as predictive contributors rather than direct biological
+rules.
+
+In summary, **variables that appear repeatedly across several models,
+especially `M012` and `M035`, are the strongest candidates for robust
+biomarkers**. Variables that appear only in the Neural Network or in
+ensemble methods may still be relevant, but their role is more dependent
+on the modelling strategy and should be interpreted with caution.
+
+# Conclusion
+
+In conclusion, **Gradient Boosting provides the best compromise between
+predictive performance and generalization, making it the most suitable
+final model for this dataset**.
+
+**Random Forest is also competitive** and offers a more stable variable
+importance profile. The **Neural Network is useful when the objective is
+to maximize the detection of cases**, especially after threshold
+adjustment, but it sacrifices specificity and interpretability. **The
+pruned decision tree remains valuable as an explanatory baseline**
+because it provides simple and transparent decision rules, although its
+predictive performance is lower.
+
+Therefore, **for prediction purposes, Gradient Boosting would be
+selected as the final classifier**. For interpretation and
+communication, the pruned decision tree and the variable importance
+results from Random Forest and Gradient Boosting should be used as
+complementary tools.
+
+**The most reliable biological interpretation should focus on
+metabolites that are repeatedly selected across models rather than on
+variables that appear in only one method.**

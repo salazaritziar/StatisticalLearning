@@ -1,0 +1,523 @@
+---
+title: "Lasso estimation in LM and GLM"
+author: "Group 4: Gonzalo Jaén, Itziar Salazar and Vittorio Zanini"
+date: "March 2026"
+output:
+  pdf_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+    code_folding: show
+  word_document:
+    toc: true
+---
+
+\newpage
+
+```{r setup, include=FALSE, warning=FALSE, message=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+set.seed(1234) #set.seed for replicability
+library(glmnet) #upload libraries needed
+library(dplyr)
+library(knitr)
+library(class)
+library(caret)
+library(pROC)
+```
+
+# A regression model with p >> n
+
+The following dataset consists of 240 samples from patients with diffuse large B-cell lymphoma (DLBCL), with gene expression measurements for 7399 genes. The outcome is survival time, either observed or right censored.
+
+Even if it is not the best way to analyze these data, we propose a multiple linear regression model for the $n$ = 138 patients died before the end of the study, to explain the logarithm of the survival time as a linear function of the expressions of the $p$ = 7399 genes. Here you have the code to read the data:
+
+```{r}
+## Reading data 
+express <- read.csv("journal.pbio.0020108.sd012.CSV",header=FALSE) #gene expression matrix
+surv <- read.csv("journal.pbio.0020108.sd013.CSV",header=FALSE) #survival data
+death <- (surv[,2]==1) #logical vector
+log.surv <- log(surv[death,1]+.05) #response variable of the model
+expr <- as.matrix(t(express[,death])) #prediction matrix
+n = nrow(expr) #sample size 
+p = ncol(expr) #number of predictors
+```
+
+
+Looking at the data, `death` is a logical vector that is `TRUE` for the 138 patients who died before the end of the study and `FALSE` for censored patients. From this,`log.surv` is the logarithm of the survival time, which serves as the response variable. Additionally, `expr` is our design matrix $X$, where rows represent patients and columns represent gene expression. We are in the case $p >> n$ ($7399 >> 138$) meaning we have far more predictors than observations, consequently, OLS does not have a unique solution since $X^TX$ is singular and its inverse does not exist.
+
+##  Lasso estimation for regressing and coefficient difference analysis
+
+We fit a Lasso regression of `log.surv` against the complete genes matrix `expr`, and select the regularization hyperparameter $\lambda$ via cross-validation (using `cv.glmnet`, which elasticnet parameter alpha is 1 by default). We compared two strategies: LOO-CV (n-fold) and 10-fold CV. The features are standardized internally (declaring `standardize=TRUE`) and a non-penalized intercept is included (declaring `intercept=TRUE`), since Lasso is sensitive to the scale of the predictors due to the L1 norm penalty term.
+
+```{r, warning=FALSE}
+## Fit
+lasso <- glmnet(expr, log.surv, standardize = TRUE, intercept = TRUE)
+#select optimal lambda via n-fold cross-validation
+cv.lasso <- cv.glmnet(expr, log.surv, standardize = TRUE, intercept = TRUE, nfolds = n) 
+#select optimal lambda via 10-fold cross-validation
+cv.lasso.10 <- cv.glmnet(expr, log.surv, standardize = TRUE, intercept = TRUE, nfolds = 10) 
+
+## Extract non-zero coefficients
+
+## N-fold CV
+betas <- coef(lasso, s = cv.lasso$lambda.min)
+betas <- as.vector(betas)
+no.zero.coef1 <- sum(betas[-1] != 0) #-1 intercept
+
+betas2 <- coef(lasso, s = cv.lasso$lambda.1se)
+betas2 <- as.vector(betas2)
+no.zero.coef2 <- sum(betas2[-1] != 0) #-1 intercept
+
+## 10-fold CV
+betas.10 <- coef(lasso, s = cv.lasso.10$lambda.min)
+betas.10 <- as.vector(betas.10)
+no.zero.coef1.10 <- sum(betas.10[-1] != 0) #-1 intercept
+
+betas2.10 <- coef(lasso, s = cv.lasso.10$lambda.1se)
+betas2.10 <- as.vector(betas2.10)
+no.zero.coef2.10 <- sum(betas2.10[-1] != 0) #-1 intercept
+```
+
+
+```{r, warning=FALSE, echo=FALSE}
+## Display lambdas and associated number of coefficients
+cat("N-fold CV:\n")
+cat("lambda.min:", cv.lasso$lambda.min, ", non-zero coefficients:", no.zero.coef1)
+cat("\n")
+cat("lambda.1se:", cv.lasso$lambda.1se, ", non-zero coefficients:", no.zero.coef2)
+
+
+cat("\n\n10-fold CV:\n")
+cat("lambda.min:", cv.lasso.10$lambda.min, ", non-zero coefficients:", no.zero.coef1.10)
+cat("\n")
+cat("lambda.1se:", cv.lasso.10$lambda.1se, ", non-zero coefficients:", no.zero.coef2.10)
+```
+
+```{r, warning=FALSE}
+## Visualize
+plot(cv.lasso) #cross-validation curve
+title("LOO-CV Cross-Validation Curve", line=2.5)
+
+plot(lasso,xvar="lambda") #coefficient path
+abline(v=-log(cv.lasso$lambda.min),col=2,lty=2)
+abline(v=-log(cv.lasso$lambda.1se),col=2,lty=2)
+title("LOO-CV Lasso Coefficient Path", line=2.5)
+
+```
+
+We tested both LOO-CV and 10-fold CV to ensure robustness in the choice of the $\lambda$. LOO-CV selects a smaller `lambda.min`, retaining more non-zero coefficients (44), while 10-fold CV is more conservative (3). We believe that n-fold CV in this setting with only $n=138$ is preferable as it minimizes the bias in estimate since the model is trained on $n-1$ observations, leveraging the limited data available. We show only the LOO-CV plots to avoid redundancy, as it is the approach we select.
+
+The first plot "Cross-Validation Curve" shows the n-fold CV Mean Squared Error (the red dots) as a function of $-log(\lambda)$. The number on top indicate the number of non-zero coefficients associated with each $\lambda$ tested. On one hand, the first dashed line corresponds to `lambda.1se`(0.4687), that is the largest $\lambda$ within 1 standard error of the minimum. On the other hand, the second dashed line corresponds to `lambda.min` (0.1398), that is the $\lambda$ that minimizes the CV error. We notice that the first shrinks all coefficients to zero and therefore is not useful, the second instead is associated with forty-four non-zero coefficients (excluding the intercept), thus we choose `lambda.min` as optimal.
+
+The second plot "Lasso Coefficient Path" shows the coefficient path: all 7399 coefficients as a function of $-log(\lambda)$ activating a little at a time as the penalization decreases (moving rightward).
+
+These are the non-zero lasso coefficients associated with `lambda.min`:
+```{r}
+## Display non-zero lasso coef lambda.min
+lasso.b0 <- betas[1] #intercept 
+non_zero <- which(betas[-1]!=0) #indices of non-zero -1 intercept
+lasso.coef <- betas[-1][non_zero] #lasso estimated at lambda.min
+lasso.coef
+```
+We notice that all non-zero Lasso coefficients are very small. This is a direct consequence of the L1 penalty, which shrinks all coefficients toward zero during the optimization.
+
+##  Compute the fitted values with the Lasso estimated model
+
+Let's compute the lasso regression hat values and compare them with the observed response.
+
+```{r}
+## Compute
+y.hat.lasso <- predict(lasso, newx=expr, s=cv.lasso$lambda.min) # lasso predicted values
+## Visualize
+plot(y.hat.lasso, log.surv, asp=1,
+     xlab = "Lasso fitted values", 
+     ylab = "Observed response",
+     main = "Lasso: observed vs fitted")
+abline(a=0, b=1, col=2)
+```
+
+"Lasso: observed vs fitted" compares the Lasso fitted values against the observed log-survival time. The red line represents perfect prediction, the points lying on it have same observed and fitted values. The fit is very poor as we can see that there are many points scattered far from the line. The fitted values are all compressed around zero, while the observed response ranges from -3 to 3 approximately.
+
+This is a known limitation of Lasso regression, the penalty term indeed shrinks toward zero also the non-zero coefficients, resulting in biased predictions that are systematically close to the mean.
+
+Because of this scenario, it would be better to use Lasso to do model selection and identify a subset of features, and then refit an OLS regression using them to obtain unbiased coefficient estimates.
+
+##  OLS to fit a regression model considering the set $S_0$
+
+We now refit an OLS regression using the 44 genes selected by the Lasso. Since now $n>>p$ (138\>\>44), OLS is well-defined and produces unbiased coefficient estimates.
+
+```{r}
+S0 <- expr[, non_zero] #reduced design matrix
+
+ols <- lm(log.surv ~ S0) #fit ols
+summary(ols) #display coefficients
+y.hat.ols <- ols$fitted.values #extract fitted val
+
+## Visualize 
+plot(y.hat.ols, log.surv, asp=1,
+     xlab = "OLS fitted values", 
+     ylab = "Observed response",
+     main = "OLS post-Lasso: fitted vs observed")
+abline(a=0, b=1, col=2)
+```
+
+The OLS summary shows an adjusted $R^2$ of 0.783, meaning that the model explains approximately 78% of the total variability in log-survival time. The F-statistic (12.26, with a p-value $<2.2×10^-16$) confirms the overall significance of the model. However, we should interpret this result with caution because of the high amount of predictors and the small number of observations ($p=44$ and $n=138$). There is a risk of the model to be likely overfitting the training data, and we could probably expect worse performance on unseen data.
+
+From the "OLS post-Lasso: fitted vs observed" plot, the OLS predicted values show a wider range compared to the Lasso ones, reflecting the absence of shrinkage bias. Points align more closely to the perfect prediction line, confirming that refitting OLS on Lasso-selected values produces less biased estimates.
+
+##  Comparison OLS and Lasso estimated coefficient.
+
+We display the Lasso coefficients associated with `lambda.min` vs the OLS coefficients. To improve the comparison we also compute the mean absolute coefficient of both models.
+
+```{r, echo=FALSE}
+cat("Coefficients comparison:\n\n")
+cat("Lasso:\n", lasso.coef, "\n")
+cat("OLS:\n", unname(ols$coefficients[-1]))
+
+cat("\n\nIntercept comparison:\n")
+cat("Lasso:", lasso.b0, "\n")
+cat("OLS:", unname(ols$coefficients[1]))
+
+cat("\n\nMean absolute coefficient size:\n")
+cat("Lasso:", mean(abs(lasso.coef)), "\n")
+cat("OLS:  ", mean(abs(unname(ols$coefficients[-1]))), "\n")
+
+```
+```{r}
+ols_coef <- unname(ols$coefficients[-1])
+
+yrange <- range(c(lasso.coef, ols_coef))
+
+plot(lasso.coef, type="b", pch=19, col="red",
+     ylim = yrange,
+     xlab="Predictors index",
+     ylab="Coefficient value",
+     main="Coefficient comparison")
+
+lines(ols_coef, type="b", pch=19, col="blue")
+
+legend("topright",
+       legend=c("Lasso","OLS"),
+       col=c("red","blue"),
+       lty=1)
+
+# mean absolute coefficient size
+mean_abs_lasso <- mean(abs(lasso.coef))
+mean_abs_ols   <- mean(abs(ols_coef))
+
+# horizontal lines
+abline(h = mean_abs_lasso, col = "red", lty = 2, lwd = 2)
+abline(h = mean_abs_ols, col = "blue", lty = 2, lwd = 2)
+```
+
+
+The coefficient comparison highlights the shrinkage bias associated with Lasso regression: the OLS coefficients are larger than the corresponding Lasso ones, confirming that the L1 penalty pulls non-zero coefficients toward zero. This is also strengthened by the mean absolute coefficient size. 
+As expected, the intercepts are very similar between the two methods, since in the Lasso the intercept is not penalized.
+
+```{r}
+## Visualize 
+plot(y.hat.lasso, y.hat.ols, asp=1,
+     xlab = "Lasso fitted values", ylab = "OLS fitted values",
+     main = "OLS vs Lasso fitted values")
+abline(a=0, b=1, col=2)
+
+```
+
+The plot compares the two sets of fitted values: again we notice that the OLS predictions (y-axis) show a wider range than the Lasso ones (x-axis). The points are scattered around the line without a visible pattern, suggesting that the two models do not systematically over or under predict relative to each other.
+
+Overall, OLS post-Lasso produces slightly less biased predictions than Lasso alone, but neither model achieves a perfect fit, suggesting that the number of selected genes are not enough to fully explain survival time. 
+
+\newpage
+
+# SPAM E-mail Database
+
+The `SPAM E-mail Database` contains a data base of e-mails classified in two classes: “SPAM” or “NO SPAM”. The last column of ’spambase.data’ denotes whether the e-mail was considered spam (1) or not (0), i.e. unsolicited commercial e-mail. Most of the attributes indicate whether a particular word or character was frequently occurring in the e-mail. The run-length attributes (55-57) measure the length of sequences of consecutive capital letters.
+
+## Reading data
+
+We use the provided code to read the data.
+
+```{r}
+## Read data 
+spam <- read.table("spambase/spambase.data",sep=",")
+
+spam.names <- c(read.table("spambase/spambase.names",sep=":",skip=33,nrows=53,as.is=TRUE)[,1],
+                "char_freq_#",
+                read.table("spambase/spambase.names",sep=":",skip=87,nrows=3,as.is=TRUE)[,1],
+                "spam.01")
+
+names(spam) <- spam.names 
+
+n<-dim(spam)[1]
+p<-dim(spam)[2]-1
+
+spam.01 <- spam[,p+1]
+spam.vars <- as.matrix(spam[,1:p])
+```
+
+```{r, echo=FALSE}
+cat(paste("n = ",n,', p = ',p,sep=""))
+cat(paste("\nProportion of spam e-mails = ",round(mean(spam.01),2),sep=""))
+```
+
+The dataset consists of $n=4601$ emails and $p=57$ predictors, where most attributes measure the frequency of specific words or characters in the email. The response variable `spam.01` is binary (1 = spam, 0 = no spam). The proportion of spam emails is 0.39. This imbalance will be preserved in the train/test split. 
+
+## Training and test sample split
+
+We perform a train/test split to ensure that the response proportions are preserved in both sets. Concretely, we separately sample 2/3 of the spam emails and 2/3 of the non-spam emails for training, then merge the two subsets. The remaining observations from the test set. 
+
+```{r}
+set.seed(1234)
+spam.id <- which(spam$spam.01 == 1)
+no.spam.id <- which(spam$spam.01 == 0)
+
+train.spam.id <- sample(spam.id, size = round(length(spam.id) * 2/3))
+train.no.spam.id <- sample(no.spam.id, size = round(length(no.spam.id) * 2/3))
+train.id <- c(train.spam.id, train.no.spam.id)
+test.id <- setdiff(1:n, train.id)
+
+x.train <- spam.vars[train.id,]
+x.test <- spam.vars[test.id,]
+y.train <- spam.01[train.id]
+y.test <- spam.01[test.id]
+```
+
+```{r, echo=FALSE}
+## Check
+
+cat("\nTotal SPAM emails = ", length(spam.id))
+cat("\nProportion in train sample = ", length(train.spam.id) / length(spam.id))
+cat("\nProportion in test sample = ", sum(y.test == 1) / length(spam.id))
+
+cat("\n\nTotal NO SPAM emails = ", length(no.spam.id))
+cat("\nProportion in train sample = ", length(train.no.spam.id) / length(no.spam.id))
+cat("\nProportion in test sample = ",  sum(y.test == 0) / length(no.spam.id))
+```
+The check confirms that the split is correct: approximately 2/3 of both spam and non-spam emails are in the training set and the remaining 1/3 in the test set.
+
+## Fitting three classifiers
+
+We consider the following three classification rules:
+
+* Logistic regression fitted by maximum likelihood
+* Logistic regression fitted by Lasso
+* k-nn binary regression
+
+We will use the training sample to estimate the model parameters and to fix the tuning parameters. 
+
+We start by fitting the Logistic regression via maximum likelihood (IRWLS) on the training set. No tuning parameter is required.
+
+```{r, warning=FALSE}
+## Logistic regression fitted by maximum likelihood
+train.df <- data.frame(y = y.train, x.train)
+glm.spam <- glm(y ~ ., data = train.df, family = binomial)
+
+summary(glm.spam)
+```
+The model converges in 14 Fisher Scoring iterations. Several predictors are highly significant: for example `word_freq_remove`, `word_freq_free` are strong positive predictors of spam, while `word_freq_george` (consistent with the description file), and `word_freq_edu` are strong negative predictors.
+
+We proceed by fitting a Lasso Logistic regression on the training set. The regularization hyperparameter $\lambda$ is selected via 10-fold CV and minimizing the binomial deviance (loss function for binary classification). We prefer 10-fold CV over LOO-CV because with $n=3068$ observations the latter would be very heavy computationally, requiring fitting 3068 models.
+
+```{r}
+## Logistic regression fitted by Lasso
+lasso.spam <- glmnet(x.train, y.train, standardize = TRUE, intercept = TRUE, family = "binomial")
+cv.lasso.spam <- cv.glmnet(x.train, y.train, standardize = TRUE, intercept = TRUE, nfolds = 10, family = "binomial")
+
+plot(cv.lasso.spam)
+
+## Counting non-zero coefficients
+betas.spam <- coef(lasso.spam, s = cv.lasso.spam$lambda.min)
+betas.spam <- as.vector(betas.spam)
+no.zero.coef.spam <- sum(betas.spam[-1] != 0) #-1 intercept
+```
+```{r, echo=FALSE}
+## Display lambda and associated number of coefficients
+cat("lambda.min:", cv.lasso.spam$lambda.min, ", non-zero coefficients:", no.zero.coef.spam)
+```
+
+The Lasso selects 55 non-zero predictors out of 57 at `lambda.min`, which is very close to 0 (practically MLE). Indeed, most features contribute to the spam classification. 
+
+We now fit a k-NN binary classifier. The model assigns each observation to the majority class among its $k$ nearest neighbors. The tuning parameter $k$ is selected via LOO-CV on the training set using `knn.cv` (in this setting we are not refitting $n$ models, we are just reassigning labels). For $k$ we test odd values from 1 to 50 in order to avoid ties in the majority vote. For each $k$ we compute the misclassification rate (proportion of wrongly classified observations, is equal to $1-Accuracy$) and then select the $k$ that minimizes it. 
+
+```{r}
+# k-nn binary regression
+k.values <- seq(1, 50, by = 2) # odd k from 1 to 50
+mcr.cv <- numeric(length(k.values))
+y.train.factor = as.factor(y.train)
+
+# Choosing k that minimizes miss classification error
+for (i in 1:length(k.values)) {
+  y.pred <- knn.cv(x.train, y.train.factor, k = k.values[i])
+  mcr.cv[i] = 1 - mean(y.pred == y.train.factor)
+}
+
+k.opt <- k.values[which.min(mcr.cv)]
+
+# Display k vs miss classification rate
+plot(k.values, mcr.cv, type = "l",
+     xlab = "k", ylab = "Misclassification rate",
+     main = "k-NN: k parameter tuning")
+abline(v = k.opt, col = 2, lty = 2)
+```
+```{r, echo=FALSE}
+cat("Optimal k: ", k.opt, "\nLeave-one-out CV miss classification rate: ", round(min(mcr.cv), 3))
+```
+Surprisingly, the optimal $k$ is 1, associated with a LOO-CV misclassification rate of 0.197. This means that each observation is classified based on only one neighbor. This implies very high flexibility and a highly non linear decision boundary, and consequently very low bias and high variance. Moreover, with $k=1$ the model is very sensitive to noise, which probably anticipate poor generalization performance on unseen data. 
+
+## Classifiers evaluation 
+
+We use the test sample to compute the confusion matrix and then compare the misclassification rate for each rule when using the cut point $c = 1/2$. 
+First, we start with the Logistic Regression with maximum likelihood. 
+
+```{r}
+c = 0.5 #cut point
+
+## Logistic Max Likelihood Confusion Matrix
+
+test.df <- data.frame(x.test)
+prob.glm <- predict(glm.spam, newdata = test.df, type = "response")
+
+y.pred.glm <- ifelse(prob.glm >= c, 1, 0)
+y.pred.glm.factor <- factor(y.pred.glm, levels = c(0,1))
+y.test.factor <- factor(y.test, levels = c(0,1))
+
+glm.conf.mat <- confusionMatrix(y.pred.glm.factor, y.test.factor, positive = "1")
+print(glm.conf.mat)
+```
+We now evaluate the Lasso logistic regression classifier on the test set using the same cut point $c=1/2$.
+
+```{r}
+## Lasso Confusion Matrix
+
+prob.lasso <- predict(lasso.spam, newx=x.test, s=cv.lasso.spam$lambda.min, type = "response") 
+y.pred.lasso <- ifelse(prob.lasso >= c, 1, 0) #cut point
+y.pred.lasso.factor <- factor(y.pred.lasso, levels = c(0,1))
+
+lasso.conf.mat <- confusionMatrix(y.pred.lasso.factor, y.test.factor, positive = "1") 
+print(lasso.conf.mat)
+```
+Finally, we evaluate the k-NN classifier on the test set. Unlike the other models, k-NN does not output actual probabilities, indeed the predicted probability $\hat{p}_i$ is the proportion of votes for class 1 among the neighbors. We apply the cut point $c=1/2$ to these proportions to obtain the predicted class.
+
+```{r}
+## kNN Confusion Matrix
+
+y.pred.knn <- knn(x.train, x.test, cl = y.train.factor, k = k.opt, prob = TRUE) #predict on test
+#extract predicted probs
+prob.knn <- ifelse(y.pred.knn==1,
+                   attr(y.pred.knn, "prob"),
+                   1 - attr(y.pred.knn, "prob"))
+
+
+y.pred.knn.factor <- factor(ifelse(prob.knn >= c, 1, 0), levels = c(0,1)) #cut point
+knn.conf.mat <- confusionMatrix(y.pred.knn.factor, y.test.factor, positive = "1") 
+print(knn.conf.mat)
+```
+We summarize the performance of the three classifiers on the test set in a comparative table, reporting:
+* misclassification rate (MCR).
+* sensitivity, that is the proportion of spam emails correctly identified.
+* specificity, that is the proportion of non-spam emails correctly identified.
+
+```{r}
+## Display results
+
+#Misclassification rate = 1-Accuracy
+mcr.glm <- 1 - glm.conf.mat$overall["Accuracy"]
+mcr.lasso <- 1 - lasso.conf.mat$overall["Accuracy"]
+mcr.knn <- 1 - knn.conf.mat$overall["Accuracy"]
+#Spam correctly identified
+sens.glm <- glm.conf.mat$byClass["Sensitivity"]
+sens.lasso <- lasso.conf.mat$byClass["Sensitivity"]
+sens.knn <- knn.conf.mat$byClass["Sensitivity"]
+#Non-spam correctly identified
+spec.glm <- glm.conf.mat$byClass["Specificity"]
+spec.lasso <- lasso.conf.mat$byClass["Specificity"]
+spec.knn <- knn.conf.mat$byClass["Specificity"]
+#Summary 
+results <- data.frame(
+  Classifier = c("GLM", "Lasso", "k-NN"),
+  MCR = round(c(mcr.glm, mcr.lasso, mcr.knn), 4),
+  Sensitivity = round(c(sens.glm, sens.lasso, sens.knn), 4),
+  Specificity = round(c(spec.glm, spec.lasso, spec.knn), 4)
+)
+
+knitr::kable(results, caption = "Classifier performance on test set (0.5 threshold)")
+```
+
+The Lasso classifier achieves the best performance with an MCR of 0.0757, followed closely by GLM (0.0802). We expected the similarity between the two because `lambda.min` is very close to 0, meaning the Lasso solution approaches the unpenalized MLE. k-NN performs worse on all three metrics (MCR = 0.1957), which is consistent with what we said previously: with $k=1$, the classifier learns too well the training data and fits noise, resulting in poor generalization on the test set, this is a typical case of overfitting. 
+
+Regarding sensitivity and specificity, all three classifiers perform better in identifying non-spam emails (specificity) than spam emails (sensitivity). In practice, we would prefer a lower cut point in order to increase sensitivity and thus the correct classification of spam email at the cost of misclassifying some non-spam emails.
+
+## ROC curves of the three rules
+
+```{r, message=FALSE}
+## Logistic ROC
+roc.glm <- roc(y.test, prob.glm)
+auc.glm <- roc.glm$auc
+
+## Lasso ROC
+roc.lasso <- roc(y.test, as.vector(prob.lasso))
+auc.lasso <- roc.lasso$auc
+
+## k-NN ROC
+roc.knn <- roc(y.test, prob.knn)
+auc.knn <- roc.knn$auc
+
+## Visualize and compare curves
+plot(roc.glm, col = "blue", lwd = 2, main = "ROC Curves")
+
+lines(roc.lasso, col = "red", lwd = 2)
+lines(roc.knn, col = "darkgreen", lwd = 2)
+
+abline(0, 1, lty = 2, col = "gray")
+
+legend("bottomright",
+       legend = c(
+         paste("GLM (AUC =", round(auc.glm,3), ")"),
+         paste("Lasso (AUC =", round(auc.lasso,3), ")"),
+         paste("k-NN (AUC =", round(auc.knn,3), ")")
+       ),
+       col = c("blue", "red", "darkgreen"),
+       lwd = 2)
+```
+
+
+```{r}
+## Compare
+tab <- data.frame(
+  Classifier = c("GLM", "Lasso", "k-NN"),
+  AUC = round(c(auc.glm, auc.lasso, auc.knn), 4)
+)
+knitr::kable(tab, caption = "Area under the curve comparison")
+```
+
+GLM and Lasso achieve very similar and excellent AUC values (0.971 and 0.973 respectively), both close to the maximum of 1, indicating strong classification ability across all possible cut points. The Lasso performs marginally better, likely because the penalty discards irrelevant predictors, reducing noise in the decision boundary. k-NN achieves the lowest AUC of 0.796. 
+
+## Log-likelihood on validation set
+
+Another metric to evaluate the binary classification performance of a model is the log-likelihood on the validation set. We implement a function that computes it and apply it to our three classifiers and display the results in a table.
+
+*Note*: in the function we added the term `pmax(pmin(p.hat, 1-1e-15), 1e-15)` in order to avoid numerical instabilities since $log(\hat{p}_i)$ and $log(1-\hat{p}_i)$ diverge to $- \infty$ when $\hat{p}_i$ is exactly 0 or 1. This can probably occur in the case of k-NN with $k=1$.
+
+```{r}
+## Log-likelihood on val set
+l.val <- function(y, p.hat) {
+  p.hat <- pmax(pmin(p.hat, 1 - 1e-15), 1e-15)
+  mean(y * log(p.hat) + (1 - y) * log(1 - p.hat))
+}
+## Log-likelihood for each classifier 
+l.val.glm <- l.val(y.test, prob.glm)
+l.val.lasso <- l.val(y.test, as.vector(prob.lasso))
+l.val.knn <- l.val(y.test, prob.knn)
+
+tab.l.val <- data.frame(
+  Classifier = c("GLM", "Lasso", "k-NN"),
+  l.val = round(c(l.val.glm, l.val.lasso, l.val.knn), 4)
+)
+knitr::kable(tab.l.val, caption = "Log-likelihood on validation comparison")
+```
+
+The $l_{val}$ metric confirms the ranking observed with MCR and AUC: Lasso achieves the best performance (-0.2218), followed closely by GLM (-0.2330), while k-NN performs dramatically worse (-6.7596). Unlike MCR, that simply counts misclassified observations, $l_{val}$ is the mean log-likelihood on the validation set and penalizes confident wrong predictions heavily. Indeed, if a classifier assigns a near-zero probability to a true spam email ($\hat{p}_i \approx 0$ vs $y_i = 1$), the log term goes to $- \infty$. GLM and Lasso are trained by directly maximizing the log-likelihood, so their predicted probabilities tend to be moderate. k-NN instead was tuned to minimize the MCR, and its probabilities are just vote proportions among the neighbors, so they often reach 0 and 1, which is catastrophic for the $l_{val}$. 

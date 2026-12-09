@@ -1,0 +1,443 @@
+---
+title: "GAM fits for hirsutism data"
+author: "Group 4: Gonzalo Jaén, Itziar Salazar and Vittorio Zanini"
+date: "April 2026"
+output:
+  pdf_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+    code_folding: show
+  word_document:
+    toc: true
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+\newpage
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+library(mgcv)
+library(ggplot2)
+```
+
+# Introduction
+
+Hirsutism is the excessive hairiness on women in those parts of the body
+where terminal hair does not normally occur or is minimal. Often is a
+symptom rather than a disease and may be a sign of a more serious
+medical condition, especially if it develops well after puberty.
+
+A clinical trial was conducted to evaluate the effectiveness of an
+antiandrogen combined with an oral contraceptive in reducing hirsutism
+for 12 consecutive months. It is known that contraceptives have positive
+effects on reduction of hirsutism. The degree of hirsutism is measured
+by the modified Ferriman-Gallwey scale, which measures hair growth from
+0 (no growth of terminal hair) to 4 (extensive hair growth) in nine
+locations of the body. Therefore, a patient’s score may range from a
+minimum score of 0 to a maximum score of 36. Patients were randomized
+into 4 treatment levels: levels 0 (only contraceptive), 1, 2, and 3 of
+the antiandrogen in the study (always in combination with the
+contraceptive). The clinical trial was double-blind.
+
+The data consists in the following variables:
+
+-   `Treatment`, with values 0, 1, 2 or 3.
+-   `FGm0`, it indicates the baseline hirsutism level at the
+    randomization moment (the beginning of the clinical trial). Only
+    women with baseline FG values grater than 15 where recruited.
+-   `FGm3`, FG value at 3 months.
+-   `FGm6`, FG value at 6 months.
+-   `FGm12`, FG value at 12 months, the end of the trial.
+-   `SysPres`, baseline systolic blood pressure.
+-   `DiaPres`, baseline diastolic blood pressure.
+-   `weight`, baseline weight.
+-   `height`, baseline height.
+
+We aim to fit several GAM models explaining `FGm12` as a function of the
+variables that were measured at the beginning of the clinical trial. We
+will analyze and compare these models and finally select the most
+appropriate.
+
+# Data Loading and First Visualization
+
+First, let's load the data and convert `Treatment` into a factor.
+Additionally, some observations have missing baseline variable values.
+We will remove them before the analysis (since `gam()` does so by
+default).
+
+```{r}
+hirs <- read.table("hirsutism.dat",header=T, sep="\t",fill=TRUE)
+
+# Omit NA
+hirs <- na.omit(hirs)
+
+# Convert Treatment to factor
+hirs$Treatment <- factor(hirs$Treatment)
+
+attach(hirs)
+summary(hirs)
+```
+We notice that the four treatment groups are approximately balanced (22, 22, 22, and 25 patients). The mean FG score decreases across the stages, from 18.67 at the beginning to 9.05 after 12 months. 
+
+Let's take a preliminary look at the data. The following boxplot
+illustrates the hirsutism levels at each of the four stages of the
+study.
+
+```{r}
+boxplot(hirs[,2:5])
+```
+
+We observe a downward trend in FG scores across the four time stages.
+The median score drops from approximately 17 at baseline to about 9 by
+the end of the trial, which suggests that the treatment is effective in
+reducing hirsutism overall. There are also a few outliers with higher
+scores at the beginning of the clinical trial.
+
+Next, we will visually compare the hirutism levels against the four
+treatment levels across the four time stages.
+
+```{r}
+par(mfrow=c(2,2))
+boxplot(hirs[,2]~Treatment,ylim=c(0,30), main=names(hirs)[2], xlab="Treatment")
+boxplot(hirs[,3]~Treatment,ylim=c(0,30), main=names(hirs)[3], xlab="Treatment")
+boxplot(hirs[,4]~Treatment,ylim=c(0,30), main=names(hirs)[4], xlab="Treatment")
+boxplot(hirs[,5]~Treatment,ylim=c(0,30), main=names(hirs)[5], xlab="Treatment")
+par(mfrow=c(1,1))
+```
+
+As expected from the randomized design, the baseline FG scores are
+similar across the four treatment groups. After 12 months, all groups
+show reduced scores compared to the beginning. Moreover, groups 1, 2,
+and 3 appear to have lower median scores than group 0, even though the
+difference is modest.
+
+Now, we can examine the temporal evolution within each treatment group.
+
+```{r}
+par(mfrow=c(2,2))
+boxplot(hirs[Treatment==0,2:5],ylim=c(0,30), main="Treatment 0")
+boxplot(hirs[Treatment==1,2:5],ylim=c(0,30), main="Treatment 1")
+boxplot(hirs[Treatment==2,2:5],ylim=c(0,30), main="Treatment 2")
+boxplot(hirs[Treatment==3,2:5],ylim=c(0,30), main="Treatment 3")
+par(mfrow=c(1,1))
+```
+
+Treatment 0 shows a modest reduction over time, indeed the last three
+boxplots largely overlap. The other treatments, however, show visible
+reductions. Interestingly, Treatment 3, which is associated with the
+highest dose, does not appear to outperform Treatment 1 and 2. This
+suggests that the relationship between the dose and the response may not
+be monotonic.
+
+```{r}
+pairs(hirs[, c("FGm12", "FGm0", "SysPres", "DiaPres", "weight", "height")],
+      main = "Scatterplot matrix")
+```
+
+From the scatterplot matrix, we can see that there is a positive
+association between `FGm12` and `FGm0`. The other baseline variables do
+not exhibit evident patterns in the relationship with our response.
+Logically, we also note that `SysPres` and `DiaPres` are positively
+correlated, and that `weight` and `height`are positively associated.
+
+We can also analyze the standard deviations of the continuous
+covariates.
+
+```{r}
+apply(hirs[, c("FGm0", "SysPres", "DiaPres", "weight", "height")], 2, sd)
+```
+
+The standard deviations of the predictors vary widely (from $0.06$ for
+`height` to approximately $15$ for `weight`). This tells us that, when
+modelling the joint effect of these two variables with very different
+scales, we should use tensor product splines `te()` rather than thin
+plate splines.
+
+# Models
+
+We will fit several different models using the `mgcv` library. We use
+"REML" for smoothing parameter estimation in all of the models.
+
+## Model 1: Fully Linear Model
+
+As a baseline, we start by fitting a standard linear model with all the
+predictors. This is equivalent to a GAM where all smooth terms are
+constrained to be linear.
+
+```{r}
+m1 <- gam(FGm12 ~ Treatment + FGm0 + SysPres + DiaPres + weight + height,
+          data = hirs, method = "REML")
+
+summary(m1)
+```
+From the model summary, we can see that `Treatment` and `FGm0` are the
+only significant predictors. All three treatment levels (1, 2, and 3)
+show a reduction of approximately 4 points in `FGm12` compared to the
+baseline (that is `Treatment0`, only contraceptive). Furthermore, an
+increase of 1 FG baseline point is associated with an increase of
+approximately 0.6 points after 12 months, indicating a consistent yet
+diminished baseline effect.
+
+Blood pressure, weight and height are all not significant, suggesting
+that these physiological baseline variables do not carry additional
+predictive power once treatment and starting FG level are accounted for.
+
+The adjusted R-squared value of $0.17$ is low, indicating that the
+linear model poorly explains the variability of `FGm12`. This may be
+partly due to between-patient heterogeneity that a linear structure
+cannot capture, which motivates the exploration of non-linear
+relationships in the following models.
+
+## Model 2: Semiparametric Model
+
+Since `FGm0` is the strongest predictor of `FGm12`, we include a
+nonlinear relationship for `FGm0`, while keeping all the other variables
+linear.
+
+```{r}
+m2 <- gam(FGm12 ~ Treatment + s(FGm0) + SysPres + DiaPres + weight + height,
+          data = hirs, method = "REML")
+
+summary(m2)
+par(mfrow=c(2,2))
+gam.check(m2)
+```
+
+The smooth term for `FGm0` is highly significant ($p < 0.001$),
+confirming its importance as a predictor. However, its effective degrees
+of freedom are nearly 1, meaning that REML has eliminated all the
+curvature, resulting in a linear estimated relationship.
+
+Indeed, the adjusted R-squared ($0.17$) and deviance explained ($24.4%$)
+are the same as in *Model 1*, confirming that no additional information
+is gained by allowing a smooth term here. The `gam.check` diagnostics
+indicate that the basis dimension is adequate ($9$ with a p-value of
+$0.21$), so the linearity result is not an artifact of an overly small
+basis.
+
+The QQ-plot suggests that the residuals are normally distributed, even
+though the model fit is very poor and thus the residuals are large.
+Since the smooth term for FGm0 collapses to a linear term, we will
+explore whether other predictors might benefit from nonlinear modeling.
+
+## Model 3: Full GAM
+
+We now permit nonlinear effects for all continuous predictors.
+
+```{r}
+m3 <- gam(FGm12 ~ Treatment + s(FGm0) + s(weight) + s(height) + s(SysPres) + s(DiaPres),
+          data = hirs, method = "REML")
+
+summary(m3)
+par(mfrow=c(2,2))
+gam.check(m3)
+
+plot(m3, pages = 1, residuals = TRUE, pch = 16, cex = 0.6)
+```
+
+All smooth terms have edf very close to 1, indicating that none of the
+relationships require nonlinear inclusion. The smooth term plots confirm this: all estimated curves are essentially flat or linear.
+Furthermore, only `s(FGm0)` is significant, all the other variables remain insignificant even when
+allowed to be nonlinear. This result is consistent with *Model 1*, in
+which the same variables (weight, height, SysPres, DiaPres) were already
+nonsignificant as linear terms. The adjusted R-squared value (0.178)
+remains essentially unchanged. The `gam.check` results confirm that the
+basis dimension is adequate for all terms, ruling out the possibility
+that the linear result is due to an insufficient basis (all k-indices
+near 1 and p-values well above $0.05$).
+
+These results suggest that the additional continuous predictors are not
+useful in explaining `FGm12`, regardless of the functional form assumed.
+
+# EXTRA PER ESAME
+
+```{r}
+m3.1 <- gam(FGm12 ~ Treatment + s(FGm0) + s(weight) + s(height) + s(SysPres),
+          data = hirs, method = "REML")
+
+summary(m3.1)
+par(mfrow=c(2,2))
+gam.check(m3.1)
+
+plot(m3.1, pages = 1, residuals = TRUE, pch = 16, cex = 0.6)
+```
+
+
+
+
+## Model 4: Reduced Linear Model
+
+Based on the previous results, we fit a reduced model that includes only
+`Treatment` and `FGm0` as linear terms, excluding all non-significant
+variables.
+
+```{r}
+m4 <- gam(FGm12 ~ Treatment + FGm0, 
+          data = hirs, method = "REML")
+
+summary(m4)
+```
+
+The adjusted R-squared it remained the same ($0.179$), confirming that
+the removed variables did not contribute to the model fit. The
+coefficient estimates for `Treatment` and `FGm0` are very similar to
+those in *Model 1* (`Treatment` effects $\approx -4$ points and `FGm0`
+slope $\approx 0.62$), indicating stability.
+
+Notably, the REML score improves slightly from $267.03$ to $265.37$,
+reflecting the gain from removing non-informative parameters.
+
+We will use this parsimonious model as the reference for testing whether
+the effects of treatment levels on `FGm0` provide a meaningful further
+improvement.
+
+## Model 5: GAM with Treatment-Specific Smooths
+
+We now want to test whether the relationship between `FGm0` and the
+outcome differs across the treatment groups. Using
+`s(FGm0, by = Treatment, k = 5)`, we fit a separate smooth function for
+each treatment level. We set $k=5$ to limit the complexity because there
+are a limited number of observations in each group.
+
+```{r}
+m5 <- gam(FGm12 ~ Treatment + s(FGm0, by = Treatment, k = 5),
+          data = hirs, method = "REML")
+
+summary(m5)
+plot(m5, pages = 1, residuals = TRUE, pch = 16, cex = 0.6)
+par(mfrow=c(2,2))
+gam.check(m5)
+```
+
+This model shows a meaningful improvement over the previous models, with
+$R^2_{adj} = 0.228$ and an increase in explained deviance rising to
+$31\%$. The smooth terms reveal that the relationship between `FGm0` and
+`FGm12` varies across the groups. For treatments 0 and 2, the estimated
+smooth term has $edf=1$ and is not significant, indicating a flat or
+weakly linear association. Treatment 1 shows a marginally significant
+smooth term ($p=0.078$) with mild nonlinearity ($edf=1.83$). Treatment 3
+shows a clearly significant and nonlinear smooth ($edf=2.74$ and
+$p=0.003$), suggesting that the dose-response relationship is more
+complex at the highest antiandrogen level. The diagnostic plots confirm
+this statement, the estimated curves for Treatment 0 and 2 are nearly
+flat, while Treatment 3 displays an evident nonlinear pattern.
+
+## Model 6: GAM with Tensor Product Smooth
+
+We will now explore whether the combined effect of weight and height
+improves the model. Since these two variables have very different scales
+($sd=14.7$ vs $sd=0.06$), we use the tensor product smooth `te()`. We
+keep the smooth terms for the other predictors.
+
+```{r}
+m6 <- gam(FGm12 ~ Treatment + s(FGm0) + s(SysPres) + s(DiaPres) + te(weight, height),
+          data = hirs, method = "REML")
+
+summary(m6)
+
+plot(m6, pages = 1, residuals = TRUE, pch = 16, cex = 0.6)
+vis.gam(m6, view = c("weight", "height"), theta = 30, phi = 20, 
+        plot.type = "persp")
+vis.gam(m6, view = c("weight", "height"), plot.type = "contour")
+par(mfrow = c(2, 2))
+gam.check(m6)
+par(mfrow = c(1, 1))
+```
+
+The adjusted R-squared value increases to $0.282$ and the deviance
+explained value increases to $39.7\%$. Notably, the smooth for `FGm0`
+now shows substantial nonlinearity ($edf = 4.87$), unlike in *Model 3*
+where it was reduced to a linear term. This apparent nonlinearity may be
+partly a statistical "trap". By absorbing variance through the
+`te(weight, height)` surface, the model redistributes the unexplained
+variation. This allows the smooth for `FGm0` to use more of its
+flexibility.
+
+The `te(weight, height)` tensor product is not significant ($p = 0.46$),
+indicating that the joint effect of weight and height does not
+meaningfully contribute to the model once the other predictors are
+included. `SysPres` is marginally significant ($p = 0.07$), while
+`DiaPres` is not significant.
+
+For completeness, we display the plots of the weight-height surface.
+However, given the lack of significance and the increased model
+complexity the model risks overfitting the observations.
+
+# Model Comparison
+
+We compare the fitted models using two approaches. First, we use two
+ANOVAs with F-tests to compare nested models: \* the first tests whether
+adding predictors or nonlinear terms improves the baseline model (`m4`)
+\* the second tests whether treatment-specific smooths on `FGm0` are
+justified
+
+Second, we compare all models using AIC, a model quality measure that
+penalizes complexity and does not require nesting as ANOVA tests do.
+
+```{r}
+anova(m4, m1, m3, test = "F")
+```
+
+We confirm that the addition of predictors or nonlinear terms do not
+provide a real improvement of the model.
+
+```{r}
+anova(m4, m5, test = "F")
+```
+
+Regarding whether treatment specific smooths on `FGm0`are justified or
+not, the result is not significant at a $5\%$ level ($p = 0.19$),
+although the improvement in residual deviance ($232$ points on $7.5$ df)
+is not negligible. This borderline result suggests that the interaction
+between the baseline FG and the treatment group is inconclusive but
+not ignorable.
+
+```{r}
+AIC(m1, m2, m3, m4, m5, m6)
+```
+
+Among all models, `m4` achieves the lowest AIC ($548.10$), followed
+closely by `m6` ($548.88$) and `m5` ($549.49$). Models `m1`, `m2`, and
+`m3` are penalized for their unnecessary extra parameters and perform
+worse. These results confirms that the reduced linear model `m4` offers
+the best balance between fit and parsimony. However, `m5` remains a
+plausible alternative if one is specifically interested in
+characterizing the heterogeneous `FGm0` effect across treatment groups.
+
+# Conclusions
+
+Of the six models fitted, `Treatment` and `FGm0` consistently emerged as
+the only statistically significant. Physiological baseline variables
+(`SysPres`, `DiaPres, weight, height)` were found to be non-informative.
+
+In terms of model selection, both the AIC and ANOVA F-tests indicate
+that *Model 4*, which is the reduced linear model with only
+`Treatment` and `FGm0`, is the most appropriate. It achieves the lowest
+AIC ($548.10$), mantains an $R^2_{adj} = 0.179$, an its coefficients are
+stable. Each active treatment reduces the 12-month FG score by
+approximately $3.6$ to $4.6$ points, relative to the contraceptive only
+group. Additionally, each unit increase in the baseline FG score is
+associated with an increase of approximately $0.62$ units at $12$
+months. Interestingly, the three treatment levels show similar effect sizes, 
+suggesting that the dose-response relationship may not be monotone.
+
+*Model 6* has the highest $R^2_{adj} = 0.282$ and deviance explained
+($39.7\%$), but these improvements are fragile. The tensor product
+`te(weight, height)` is non-significant ($p = 0.46$), and the apparent
+nonlinearity of `s(FGm0)` might be caused by a variance redistribution
+rather than a genuine signal. With only 91 observations and $edf=18.4$,
+overfitting is a concern.
+
+Furthermore, the results suggest that the relationship between `FGm0`
+and `FGm12` may not be homogeneous across treatments, as explored in
+*Model 5*. Treatment 3, in particular, shows a nonlinear pattern which
+could indicate that the evolution of hirsutism under the highest
+antiandrogen dose depends on baseline severity in a more complex way.
+Further conclusions require confirmation with a larger sample.

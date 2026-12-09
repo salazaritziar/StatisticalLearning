@@ -1,0 +1,158 @@
+---
+title: "Local Poisson regression"
+author: "Group 4: Gonzalo Jaén, Itziar Salazar and Vittorio Zanini"
+date: "March 2026"
+output:
+  pdf_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+    code_folding: show
+  word_document:
+    toc: true
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+knitr::opts_chunk$set(echo = TRUE, results = "hold")
+```
+
+```{r, include=FALSE}
+set.seed(1234)
+library(sm)
+```
+
+\newpage
+
+# Bandwidth choice for the local Poisson regression
+
+Firstly, we need to modify the functions `h.cv.sm.binomial` and and `loglik.CV` to obtain a bandwidth choice method for the local Poisson regression based on the leave-one-out cross-validation (loo-CV) estimation of the expected likelihood of an independent observation.
+
+```{r}
+# Bandwidth choice in the local poisson regression by leave-one-out cross-validation
+
+# method loglik.CV: leave-one-out log-likelihood 
+loglik.CV <- function(x,y,h){
+  n <- length(x)
+  pred <- sapply(1:n, 
+      function(i,x,y,h){
+         sm.poisson(x=x[-i],y=y[-i],h=h,eval.points=x[i],display="none")$estimate
+      },   x,y,h)
+  return(sum(log(exp(-pred)*pred^y/factorial(y)))/n)
+}
+
+h.cv.sm.poisson <- function(x,y,rg.h=NULL,l.h=10,method=loglik.CV){
+   cv.h <- numeric(l.h)
+   if (is.null(rg.h)){
+      rg.h <- range(exp(seq(log(diff(range(x))/20),log(diff(range(x))/4))))
+   }
+   i <- 0
+   gr.h <- exp( seq(log(rg.h[1]), log(rg.h[2]), l=l.h))
+   for (h in gr.h){
+      i <- i+1
+      cv.h[i] <- method(x,y,h)
+   }
+   return(list(h = gr.h, 
+               cv.h = cv.h, 
+               h.cv = gr.h[which.max(cv.h)]))
+}
+```
+
+The function `loglik.CV` takes in input the predictor vector $x$, the response vector $y$ and the bandwidth parameter $h$. It iterates over all observations, fitting a local Poisson regression by local likelihood using all observations except one at a time (with the function `sm.poisson`), and then evaluating the trained model at the left-out observation in order to obtain the LOO-CV estimate of $\lambda_i$. The output of the function is the estimate of the expected log-likelihood: $$\ell_{CV}(h)=\frac{1}{n}\sum_{i=1}^{n} \log\left( \widehat{\Pr}_h^{\tiny(-i)}(Y=y_i|X=x_i)\right)$$
+Logically, higher values of this metric indicate better bandwidth choice. 
+
+The function `h.cv.sm.poisson` takes as input the predictor vector $x$, the response vector $y$, `rg.h` which defines the range (min and max) of bandwidth candidates to test (if not specified, it is computed 
+automatically from the data scale), `l.h` the number of candidate values to test (default is 10), and `method` the scoring function to use (default is `loglik.CV`). The function builds a logarithmically spaced grid of `l.h` values within `rg.h` and evaluates `method` at each point. The function returns the grid of tested bandwidths `h`, the associated vector of LOO-CV log-likelihoods `cv.h`, and `h.cv` that is the 
+bandwidth that maximises this metric.
+
+# Local Poisson regression for Country Development Data
+
+We consider the country development dataset containing information on development indicators measured in 179 countries. The dataset contains the following variables:
+
+* `Life.expec` Life expectancy at birth.
+* `Life.expec.f` Life expectancy at birth for females.
+* `Life.expec.m` Life expectancy at birth for males.
+* `le.fm` Difference `Life.expec.f` minus `Life.expec.m`.
+* `Inf.Mort.rat` Infant mortality rate: The annual number of deaths of infants under one year of age per 1,000 live births in the same year.
+* `Agric.employ.%` Employment in agriculture (% of total employment).
+
+The variable `le.fm` always takes non-negative values. We define a new variable `le.fm.r` as the rounded value of `le.fm`, this way we obtain a non-negative integer value. Since `le.fm.r` is a non-negative integer representing a count, the Poisson distribution is a reasonable choice for modelling its conditional distribution. Therefore, we fit a local Poisson regression with the function `sm.poisson` modeling the response `le.fm.r` as a function of the life expectancy at birth `Life.expec`. We choose the optimal bandwidth with the previously implemented functions, thus by LOO-CV, selecting the $h$ that maximises the expected log-likelihood of an independent observation. 
+
+```{r}
+# Reading Data and Preprocessing
+countries<-read.csv2(file="HDI.2017.subset.csv",row.names = 1)
+attach(countries)
+
+le.fm.r <- round(le.fm)
+cat("le.fm.r : rounded difference `Life.expec.f` minus `Life.expec.m`\n")
+summary(le.fm.r)
+cat("\n\nLife.expec : life expectancy at birth\n")
+summary(countries$Life.expec)
+
+x <- countries$Life.expec
+y <- le.fm.r
+
+plot(x, y,
+     xlab = "Life expectancy at birth",
+     ylab = "le.fm.r",
+     pch = 19)
+```
+We observe that `le.fm.r` ranges from 1 to 12 years of difference between females and males, with a median of 4 and mean 4.8. Life expectancy at birth ranges from 52.50 to 83.90 years, with median 73.40 and mean 71.85.
+
+From the plot we notice that the relationship between life expectancy at birth and the gender difference `le.fm.r` is non-linear. Indeed, the difference increases from low values of life expectancy 
+(around 50-55) up to a peak around 70-75, and then decreases for higher values. A linear model would fail to fit this pattern. We also notice that the conditional variance is not uniform and appears larger in the range 70-80, motivating further the use of a nonparametric approach.
+
+```{r}
+poi <- h.cv.sm.poisson(x, y, l.h = 20)
+h.opt <- poi$h.cv
+
+cat("\n\nOptimal bandwidth h*:", round(h.opt,4))
+
+# Visualize
+plot(poi$h, poi$cv.h, type = "b", pch = 19,
+     xlab = "h",
+     ylab = "LOO-CV log-likelihood",
+     main = "Bandwidth selection for local Poisson regression")
+abline(v = h.opt, col = 2, lty = 2, lwd = 2)
+```
+We invoked the previously implemented function `h.cv.sm.poisson` passing as argument our data and testing 20 candidate bandwidth values The LOO-CV optimal $h^*$ is $2.6829$. Moreover, the plot shows we have reached a maximum within the tested range, confirming that the grid is large enough to capture the optimal value.
+
+We can now proceed fitting the local Poisson regression with $h^*$.
+
+```{r}
+poi2 <- sm.poisson(x, y, h=h.opt,
+                   xlab = "Life expectancy at birth",
+                   ylab = "le.fm.r")
+
+head(data.frame(x = poi2$eval.points, 
+                 lambda.hat = poi2$estimate))
+```
+The Poisson local regression successfully captures the non-linear relationship between life expectancy at birth and the gender difference `le.fm.r`. Indeed, we notice that the regression grows until 70, then stabilizes in the 70-78 range and the decreases.This is consistent with the observations made in the preliminary analysis where we supposed that a parametric model would have failed to capture the peak around the life expectancy of 70. 
+
+We also printed a short table showing some of the 25 $x_i$ where the function is evaluated and the associated estimated $\hat{\lambda}$.
+
+To graphically backup the previous claim, we fit a parametric Poisson regression via `glm` and compare its fitted curve with the local Poisson. In order to do this we use the `predict` function on the same grid of evaluation points. 
+
+```{r}
+poi.param <- glm(y ~ x, family = "poisson")
+poi.loc <- sm.poisson(x, y, h=h.opt, display="none")
+l.hat.param <- predict(poi.param, newdata = data.frame(x=poi2$eval.points), type = "response")
+
+plot(x,y,xlab = "Life expectancy at birth",ylab = "le.fm.r")
+lines(poi.loc$eval.points, poi.loc$estimate, col="red", lwd=2)
+lines(poi.loc$eval.points, l.hat.param, col="blue", lwd=2)
+legend("topleft",
+       legend = c("Local Poisson", "Parametric Poisson"),
+       col = c("red", "blue"), lty = 1, lwd = 2, bty = "n")
+
+```
+
+The plot confirms our expectation.
+
